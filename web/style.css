@@ -118,6 +118,10 @@ main { flex: 1; overflow: auto; padding: 14px 22px 90px 12px; min-width: 0; }
 .facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 dialog { border: 0; border-radius: 14px; padding: 22px; background: var(--paper); color: inherit; box-shadow: var(--shadow); width: min(680px, calc(100vw - 32px)); max-height: calc(100vh - 48px); }
+dialog .warn { color: var(--warn); }
+.unlock { margin: 6px 0 2px 24px; flex-wrap: nowrap; }
+.unlock input { flex: 1; }
+.secret { -webkit-text-security: disc; }
 dialog::backdrop { background: rgb(12 24 24 / .45); }
 dialog.ask { width: min(420px, calc(100vw - 32px)); }
 dialog form, dialog .stack { display: grid; gap: 14px; }

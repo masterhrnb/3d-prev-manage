@@ -1,5 +1,8 @@
 """テスト用の小さなモデルを、形式ごとに一から作る。配布物は使っていない。"""
 import base64
+import functools
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -244,7 +247,7 @@ def every_format():
     }
 
 
-# 7zコマンドで作った小さな見本。中身はこのファイルの箱と同じ。鍵付きの2つは、読めないことの確認用。
+# 7zコマンドで作った小さな見本。中身はこのファイルの箱と同じ。鍵付きの2つは stl() で、パスワードは secret。
 SEVENZIP = base64.b64decode(
     "N3q8ryccAATMJuzP6wIAAAAAAAAjAAAAAAAAAGxJIxDgBfYCOl0ANxlLVYr+CfVXZ6ZDQslLL4fPePwMg0UN0c86vXCi3NCjsPXWE25ZXU6K+0TKTt7FWsPa4bqO+9HnrmVFXhD5g+3z"
     "HR5jtcwlT4ZRXWwmeedw79yYPkHtppzhBgeskcW6EKe9OmERwYNINRES28MQUhrB5fxjdNeejkb+wnpTjmh9QTLJ6eUfk2d3pbvJtvESs5y/ioBkmHVlib5UleVy/e4y0/aP563ksFjP"
@@ -255,16 +258,80 @@ SEVENZIP = base64.b64decode(
     "HmiEGgcSwMxLoSt1HvnUZkakPcl0l4nUFyBoFsPhZmbCFyF36Ym72ZgzBcCWnGYpLumhXG7dMYy6rCHvpbwC6+lCC3bOcG2OEHwIU3iP5nyUkt1y+roHp+kN9mHziJCF5lZWsEhlRbpC"
     "zJN2KWv2RFEjecqpTiM0nZkmucqKg+PubDVSF6xsj40WwdRbsEpbGUwXHGAXBoJCAQmAqQAHCwEAASMDAQEFXQAQAAAMgQ4KAY81Tf0AAA==")
 SEVENZIP_LOCKED = base64.b64decode(
-    "N3q8ryccAASmZwRdhgAAAAAAAAAgAAAAAAAAADExKuQNBN0tuScu1IocRWcETxNWLLR90Y/UHW/iufTcg6EEhgAAgTMHrg/QDrA8nzkQnJ+m1TPasi6wzdHPT0m0jv6M9WOe86HfVYmo"
-    "7VNOBJ0vAGZo9m0O3WBC/B9RBqaISiIHc69X/jb3tzseEvF2XZQuPRASDiHy4EI9h7IkEKLqQ5oOXl3YMBcGIAEJZgAHCwEAASMDAQEFXQAQAAAMagoBYZfSFgAA")
+    "N3q8ryccAASpVwKFYAAAAAAAAABiAAAAAAAAAEygRYwsGwQc4rv6aphK2TV1kKUWXZczc7tS5C9qpIYDrecL+gsV345TmkHRcvWhsUUhSwdnPexUB18KreOKQQ3sWLEv9Vcr7xpbHq0U+l6P"
+    "1x0Opt15P9O0G6N2EeTV8OBcLpgBBAYAAQlgAAcLAQACJAbxBwESUw+mQvbwY6MgxwAUhT7bPUxqISEBAAEADGCCrAAICgGKyVVjAAAFARkAEQ0AsXsuAHMAdABsAAAAFAoBAI/sLqe8kd0B"
+    "FQYBACCApIEAAA==")
 SEVENZIP_LOCKED_NAMES = base64.b64decode(
-    "N3q8ryccAAQBE5f0kAAAAAAAAAA7AAAAAAAAAAvnDLzddvfycs6QHlWXOJxRPV9J5an6E0SKeFhZFnUa9zfe8kgm4A+3Bk8Md8t6CKT73mM8cxTgZ0Q8B6+m72RTHRJlzGDxInfbpf/F"
-    "nnnpW7JTXmYAQZBi74XeLf4DYNlwP6UwX72b9fdfnf51wl3POw1bjnYhWX9CEzGOOjKNWGyK/HYKI7NGKaDF9P3Sqe9ha94XBiABCXAABwsBAAIkBvEHARJTDxhINaLRWFj8iGbnXaZc"
-    "/wUjAwEBBV0AEAAAAQAMZmoKAQ1ZwXQAAA==")
+    "N3q8ryccAATuM50m0AAAAAAAAAAuAAAAAAAAAP8a3BO3SRc+ejKCZn9p92KJIOk/xm5GapxDujs8evHYQq5+5SZy1+Sm/R1T/72SFuvq6jLvIOt7ukSHIqBYOIcZfpslv1bqriwoClrIPvYE"
+    "2FdVjngc0v8a5zZPZqfVVIGHJm4eMbXqB9xV012Z7aGndshArhqp/upaZ8mOKQBv43bHHm/2yiR5nsxd2APANa7fnGSqR/e0zl4RKM/Gia/mjOspKfjCUMYTIXbuYLyaTrzE0pdRXlypi8Uo"
+    "/qrK7ZXOTcI9x1Q1DMq/LKgwX3hV1DknFwZgAQlwAAcLAQABJAbxBwESUw8g3FYqzbIaB6sYY9JgHcgsDGIKAVJQ/IoAAA==")
+# zip -P と 7z -tzip -mem=AES256 で作った、鍵付きのZIP。中身は stl() と同じ。パスワードは「ひみつ」と「secret」。
+ZIP_OLD_LOCK = base64.b64decode(
+    "UEsDBBQACQAIAAcUll2KyVVjcAAAAKwCAAAHABwA566xLnN0bFVUCQADLeEpay3hKWt1eAsAAQQAAAAABAAAAAAqwncsJLCy8qHSPrI7hgmvudEF5yfU/8nOxgGsZ9lRZT7sQb3Jp2TG0NAn"
+    "4YxTEL5ErS3w+/KYN3psMLtXWTv9bLjM1qSqchGOZu/FaRNJ5bc89S3aMtrBX9cvNZBRG8vWi/jInLlg3gP38TojKWOTUEsHCIrJVWNwAAAArAIAAFBLAQIeAxQACQAIAAcUll2KyVVjcAAA"
+    "AKwCAAAHABgAAAAAAAAAAACkgQAAAADnrrEuc3RsVVQFAAMt4SlrdXgLAAEEAAAAAAQAAAAAUEsFBgAAAAABAAEATQAAAMEAAAAAAA==")
+ZIP_AES_LOCK = base64.b64decode(
+    "UEsDBDMAAQhjAAcUll0AAAAAgAAAAKwCAAAHAAsA566xLnN0bAGZBwACAEFFAwgAF5ArprQny14u7ytBFkqjnP1TM/FwcyrMy/hGUzPpyhgdEBePDD5gQWdCdUqP+gAf9aA0pXpL2ygDwxKf"
+    "Z8BCetTNKvciclOYZnmcVx6rvfcjrJoRDRaKGZfGaAf6Wg1ubJ3mM5JA+xFOfoZ4DEIsuqmSodOCm91bQ3XOG0LEKthQSwECPwMzAAEIYwAHFJZdAAAAAIAAAACsAgAABwAvAAAAAAAAACCA"
+    "pIEAAAAA566xLnN0bAoAIAAAAAAAAQAYAI/sLqe8kd0BAAAAAAAAAAAAAAAAAAAAAAGZBwACAEFFAwgAUEsFBgAAAAABAAEAZAAAALAAAAAAAA==")
 
 
-def rar5(entries, volume=False, locked_names=False):
-    """無圧縮のRAR5を組み立てる。entries は (名前, 中身) か (名前, ("link"|"same"|"locked", 相手や中身))。"""
+def mul(a, b):
+    out = 0
+    while b:
+        out ^= a if b & 1 else 0
+        a, b = a << 1 ^ (0x11B if a & 128 else 0), b >> 1
+    return out
+
+
+@functools.lru_cache()
+def sbox():
+    box = []
+    for x in range(256):
+        inv = next((y for y in range(256) if mul(x, y) == 1), 0)
+        s = 0x63
+        for i in range(5):
+            s ^= (inv << i | inv >> 8 - i) & 255
+        box.append(s)
+    return box
+
+
+def aes(key, iv, data):
+    """AES-CBCの暗号化。鍵付きのRARを組み立てるための、標準機能だけの遅い実装。"""
+    box, n = sbox(), len(key) // 4
+    w = [list(key[4 * i:4 * i + 4]) for i in range(n)]
+    c = 1
+    for i in range(n, 4 * (n + 7)):
+        t = list(w[-1])
+        if i % n == 0:
+            t = [box[x] for x in t[1:] + t[:1]]
+            t[0], c = t[0] ^ c, mul(c, 2)
+        elif n > 6 and i % n == 4:
+            t = [box[x] for x in t]
+        w.append([a ^ b for a, b in zip(w[i - n], t)])
+    keys = [sum(w[4 * i:4 * i + 4], []) for i in range(n + 7)]
+    m2, m3 = [mul(x, 2) for x in range(256)], [mul(x, 3) for x in range(256)]
+    out = b""
+    data += b"\0" * (-len(data) % 16)
+    for at in range(0, len(data), 16):
+        s = [a ^ b ^ k for a, b, k in zip(data[at:at + 16], iv, keys[0])]
+        for k in keys[1:]:
+            s = [box[s[(i + 4 * (i % 4)) % 16]] for i in range(16)]
+            if k is not keys[-1]:
+                s = [m2[s[i]] ^ m3[s[i // 4 * 4 + (i + 1) % 4]] ^ s[i // 4 * 4 + (i + 2) % 4] ^ s[i // 4 * 4 + (i + 3) % 4] for i in range(16)]
+            s = [a ^ b for a, b in zip(s, k)]
+        iv = bytes(s)
+        out += iv
+    return out
+
+
+def rar5(entries, password=None, hide=False, split=None):
+    """無圧縮のRAR5を組み立てる。entries は (名前, 中身) か (名前, ("link"|"same", 相手))。
+
+    password があれば中身に、hide なら名前にも鍵をかける。split なら、中身をその大きさで分け、部分のリストを返す。
+    """
+    salt, vec, lg2 = bytes(range(16)), bytes(range(16, 32)), 5
+
     def num(n):
         out = b""
         while True:
@@ -273,31 +340,112 @@ def rar5(entries, volume=False, locked_names=False):
             if not n:
                 return out
 
-    def block(kind, flags, body, extra=b"", data=None):
+    def derive(more):
+        return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, (1 << lg2) + more)
+
+    def check():
+        v = derive(32)
+        v = bytes(v[i] ^ v[i + 8] ^ v[i + 16] ^ v[i + 24] for i in range(8))
+        return v + hashlib.sha256(v).digest()[:4]
+
+    def block(kind, flags, body, extra=b"", data=None, plain=False):
         head = num(kind) + num(flags | (1 if extra else 0) | (2 if data is not None else 0))
         head += (num(len(extra)) if extra else b"") + (num(len(data)) if data is not None else b"") + body + extra
         head = num(len(head)) + head
-        return struct.pack("<I", zlib.crc32(head)) + head + (data or b"")
+        head = struct.pack("<I", zlib.crc32(head)) + head
+        if hide and not plain:
+            head = vec + aes(derive(0), vec, head)
+        return head + (data or b"")
 
     def record(kind, body):
         body = num(kind) + body
         return num(len(body)) + body
 
-    out = b"Rar!\x1a\x07\x01\x00"
-    if locked_names:
-        return out + block(4, 0, num(0) + num(0) + bytes([15]) + b"\0" * 16)
-    out += block(1, 0, num(1 if volume else 0))
+    def start(i):
+        out = b"Rar!\x1a\x07\x01\x00"
+        if hide:
+            out += block(4, 0, num(0) + num(1) + bytes([lg2]) + salt + check(), plain=True)
+        return out + block(1, 0, num((1 if split else 0) | (2 if i else 0)) + (num(i) if i else b""))
+
+    volumes, out = [], start(0)
     for name, what in entries:
         raw, extra, data = name.encode("utf-8"), b"", what
         if isinstance(what, tuple):
             how, other = what
-            if how == "locked":
-                data = other
-                extra = record(1, num(0) + num(0) + bytes([15]) + b"\0" * 32)
-            else:
-                data = b""
-                extra = record(5, num({"link": 1, "same": 4}[how]) + num(0) + num(len(other)) + other.encode())
+            data = b""
+            extra = record(5, num({"link": 1, "same": 4}[how]) + num(0) + num(len(other)) + other.encode())
+        size, crc = len(data), zlib.crc32(data)
+        if password and data:
+            mac = hmac.new(derive(16), struct.pack("<I", crc), hashlib.sha256).digest()
+            crc = 0
+            for (x,) in struct.iter_unpack("<I", mac):
+                crc ^= x
+            extra = record(1, num(0) + num(3) + bytes([lg2]) + salt + vec + check())
+            data = aes(derive(0), vec, data)
         # 属性(Unix)、検査値、圧縮なし
-        body = num(4) + num(len(data)) + num(0o100644) + struct.pack("<I", zlib.crc32(data)) + num(0) + num(1) + num(len(raw)) + raw
-        out += block(2, 0, body, extra, data)
-    return out + block(5, 0, num(1 if volume else 0))
+        body = num(4) + num(size) + num(0o100644) + struct.pack("<I", crc) + num(0) + num(1) + num(len(raw)) + raw
+        pieces = [data[i:i + split] for i in range(0, len(data), split)] if split and data else [data]
+        for i, piece in enumerate(pieces):
+            out += block(2, (8 if i else 0) | (16 if i < len(pieces) - 1 else 0), body, extra, piece)
+            if i < len(pieces) - 1:
+                volumes.append(out + block(5, 0, num(1)))
+                out = start(len(volumes))
+    out += block(5, 0, num(0))
+    return volumes + [out] if split else out
+
+
+def rar3(entries, password=None, hide=False, split=None):
+    """無圧縮の古い形のRAR(3.x)。引数は rar5 と同じ。"""
+    salt, key = b"saltsalt", None
+    if password:
+        seed, h, vec = password.encode("utf-16-le") + salt, hashlib.sha1(), b""
+        for i in range(1 << 18):
+            h.update(seed + struct.pack("<I", i)[:3])
+            if i % (1 << 14) == 0:
+                vec += h.digest()[19:]
+        key = struct.pack("<4I", *struct.unpack(">4I", h.digest()[:16]))
+
+    def block(kind, flags, body, plain=False):
+        head = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+        head = struct.pack("<H", zlib.crc32(head) & 0xFFFF) + head
+        return salt + aes(key, vec, head) if hide and not plain else head
+
+    start = b"Rar!\x1a\x07\x00" + block(0x73, (0x11 if split else 0) | (0x80 if hide else 0), b"\0" * 6, plain=True)
+    volumes, out = [], start
+    for name, data in entries:
+        raw, size, crc = name.encode("ascii"), len(data), zlib.crc32(data)
+        data = aes(key, vec, data) if password else data
+        pieces = [data[i:i + split] for i in range(0, len(data), split)] if split else [data]
+        for i, piece in enumerate(pieces):
+            more = i < len(pieces) - 1
+            flags = 0x8000 | (1 if i else 0) | (2 if more else 0) | (0x404 if password else 0)
+            out += block(0x74, flags, struct.pack("<IIBIIBBHI", len(piece), size, 3, crc, 0x5A21A000, 29, 0x30, len(raw), 0o100644) + raw + (salt if password else b"")) + piece
+            if more:
+                volumes.append(out + block(0x7B, 0x4001, b""))
+                out = start
+    out += block(0x7B, 0x4000, b"")
+    return volumes + [out] if split else out
+
+
+def cut(data, size):
+    return [data[i:i + size] for i in range(0, len(data), size)]
+
+
+def split_zip(files, size):
+    """.z01 と .zip に分かれたZIP。[.z01, .z02, ..., .zip]"""
+    data = bytearray(b"PK\x07\x08" + zipped(files))
+    at = data.rfind(b"PK\x05\x06")
+    count, cd_size, cd = struct.unpack("<HII", data[at + 10:at + 20])
+    cd += 4
+    size = max(size, 1)
+    p = cd
+    for _ in range(count):
+        n, e, c = struct.unpack("<HHH", data[p + 28:p + 34])
+        offset = struct.unpack("<I", data[p + 42:p + 46])[0] + 4
+        data[p + 34:p + 36] = struct.pack("<H", offset // size)
+        data[p + 42:p + 46] = struct.pack("<I", offset % size)
+        p += 46 + n + e + c
+    last = cd // size  # 目次から後ろは、最後の部分に入れる
+    data[at + 4:at + 8] = struct.pack("<HH", last, last)
+    data[at + 16:at + 20] = struct.pack("<I", cd % size)
+    return [bytes(data[i * size:(i + 1) * size]) for i in range(last)] + [bytes(data[last * size:])]

@@ -75,6 +75,7 @@ class App:
             base = self.uploads.pop(body.get("session"), None)
         if not base:
             raise ImportProblem("取り込みの途中の情報が見つかりません。")
+        kept = False
         try:
             tops = os.listdir(base)
             # フォルダを1つだけ落としたときは、パスで選んだときと同じ見分け方をする。
@@ -84,9 +85,32 @@ class App:
                 units = importer.plan(base, "collection")
             for u in units:
                 u["origin"] = os.path.basename(u["origin"])
+            if any(u.get("locked") or u.get("problem") for u in units):
+                # パスワードなどを聞く必要があるので、一覧を見せる。送られた分は、終わるまで置いておく。
+                kept = True
+                return self._offer(units, "送られたファイル", base)
             return self._commit(units)
         finally:
-            shutil.rmtree(base, ignore_errors=True)
+            if not kept:
+                shutil.rmtree(base, ignore_errors=True)
+
+    def _offer(self, units, path, base=None):
+        token = os.urandom(12).hex()
+        self.forget({})
+        with self.lock:
+            self.plans = {token: {"units": units, "base": base}}
+        return {"plan": token, "path": path, "units": [
+            {"title": u["title"], "kind": u["kind"], "models": u["models"], "formats": u["formats"], "bytes": u["bytes"], "pack": u.get("pack", ""),
+             "parts": len(u.get("parts", [])), "locked": u.get("locked", False), "unknown": u.get("unknown", False), "problem": u.get("problem", "")} for u in units]}
+
+    def forget(self, _):
+        """一覧をやめる。送られて置いてあったファイルも片づける。"""
+        with self.lock:
+            old, self.plans = self.plans, {}
+        for x in old.values():
+            if x["base"]:
+                shutil.rmtree(x["base"], ignore_errors=True)
+        return {"ok": True}
 
     def plan(self, body):
         path = str(body.get("path", "")).strip().strip("'\"")
@@ -96,31 +120,34 @@ class App:
         if path == self.lib.root or path.startswith(self.lib.root + os.sep):
             raise ImportProblem("ライブラリ自身は取り込めません。")
         mode = body.get("mode") if body.get("mode") in ("auto", "single", "collection") else "auto"
-        units = importer.plan(path, mode)
-        token = os.urandom(12).hex()
-        with self.lock:
-            self.plans = {token: units}
-        return {"plan": token, "path": path, "units": [
-            {"title": u["title"], "kind": u["kind"], "models": u["models"], "formats": u["formats"], "bytes": u["bytes"],
-             "pack": importer.ext_of(u["root"]) if u["kind"] == "archive" else "", "problem": u.get("problem", "")} for u in units]}
+        return self._offer(importer.plan(path, mode), path)
 
     def commit(self, body):
-        units = self.plans.get(body.get("plan"))
-        if units is None:
+        plan = self.plans.get(body.get("plan"))
+        if plan is None:
             raise ImportProblem("もう一度、場所を選び直してください。")
-        return self._commit([units[i] for i in body.get("pick", []) if isinstance(i, int) and 0 <= i < len(units)])
+        units, passwords = plan["units"], body.get("passwords") or {}
+        pick = [i for i in body.get("pick", []) if isinstance(i, int) and 0 <= i < len(units)]
+        out = self._commit([units[i] for i in pick], [str(passwords[str(i)]) if passwords.get(str(i)) else None for i in pick])
+        for i, r in zip(pick, out["results"]):
+            r["index"] = i
+        # パスワードを入れ直せるように、開けなかったものがあるあいだは一覧を残す。
+        if not any(r.get("code") in ("locked", "wrong") for r in out["results"]):
+            self.forget({})
+        return out
 
-    def _commit(self, units):
+    def _commit(self, units, passwords=None):
         if not units:
             raise ImportProblem("取り込める3Dモデルが見つかりませんでした。")
         out = []
-        for u in units:
+        for u, password in zip(units, passwords or [None] * len(units)):
+            bad = {"title": u["title"], "added": [], "same": [], "skipped": 0}
             try:
-                out.append(self.lib.add_unit(u))
+                out.append(self.lib.add_unit(u, password=password))
             except ImportProblem as e:
-                out.append({"title": u["title"], "added": [], "same": [], "skipped": 0, "error": str(e)})
+                out.append(dict(bad, error=str(e), code=e.code))
             except OSError as e:
-                out.append({"title": u["title"], "added": [], "same": [], "skipped": 0, "error": explain(e)})
+                out.append(dict(bad, error=explain(e), code=""))
         return {"results": out}
 
     # ---------- Poly Haven ----------
@@ -154,6 +181,8 @@ class App:
             return self.plan(body)
         if path == "import/commit":
             return self.commit(body)
+        if path == "import/forget":
+            return self.forget(body)
         if path == "import/pick":
             picked, error = macos.pick("folder" if body.get("kind") == "folder" else "file")
             return {"path": picked, "error": error}

@@ -16,8 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
-from app import importer, licenses, macos, polyhaven, unpack
-from app.formats import PREVIEW, STORE_ONLY, is_split_part
+from app import importer, licenses, macos, polyhaven, unlock, unpack, volumes
+from app.formats import PREVIEW, STORE_ONLY
 from app.importer import ImportProblem
 from app.library import Library
 from app.server import make_server
@@ -284,27 +284,140 @@ class TestRarAnd7z(Base):
         with open(lib.file_path(lib.state()["items"][0]["package_id"], "a/copy.png"), "rb") as f:
             self.assertEqual(f.read(), S.png())
 
+    def boxes(self, name, files, password=None):
+        """同じ場所に置いたファイルのうち name を取り込み、箱のSTLがそのまま取り出せたかを確かめる。"""
+        root = self.put(files, name.split(".")[0])
+        before = snapshot(self.src)
+        lib = Library(os.path.join(self.tmp, "lib-" + os.urandom(4).hex()))
+        self.addCleanup(lib.close)
+        try:
+            units = importer.plan(os.path.join(root, name))
+            self.assertEqual(len(units), 1)
+            r = lib.add_unit(units[0], password=password)
+            for x in r["added"]:
+                item = next(i for i in lib.state()["items"] if i["id"] == x["id"])
+                with open(lib.file_path(item["package_id"], item["main"]), "rb") as f:
+                    self.assertEqual(f.read(), S.stl())
+            self.assertTrue(r["added"])
+            return units[0]
+        finally:
+            self.assertEqual(snapshot(self.src), before)
+            self.assertEqual(os.listdir(lib.work), [])
+
     def test_password(self):
-        self.refused("a.7z", S.SEVENZIP_LOCKED, "パスワード")
-        self.refused("b.7z", S.SEVENZIP_LOCKED_NAMES, "パスワード")
-        self.refused("c.rar", S.rar5([("x.stl", ("locked", S.stl()))]), "パスワード")
-        self.refused("d.rar", S.rar5([], locked_names=True), "パスワード")
+        one = [("箱.stl", S.stl())]
+        ascii_one = [("box.stl", S.stl())]
+        cases = {"old.zip": (S.ZIP_OLD_LOCK, "ひみつ", True), "aes.zip": (S.ZIP_AES_LOCK, "secret", True), "a.7z": (S.SEVENZIP_LOCKED, "secret", None),
+                 "b.7z": (S.SEVENZIP_LOCKED_NAMES, "secret", None), "five.rar": (S.rar5(one, "ひみつ"), "ひみつ", True), "five-names.rar": (S.rar5(one, "ひみつ", hide=True), "ひみつ", False),
+                 "three.rar": (S.rar3(ascii_one, "ひみつ"), "ひみつ", True), "three-names.rar": (S.rar3(ascii_one, "ひみつ", hide=True), "ひみつ", False)}
+        for name, (data, password, seen) in cases.items():
+            with self.subTest(name):
+                unit = self.boxes(name, {name: data}, password)
+                self.assertTrue(unit["locked"])
+                if seen is not None:
+                    self.assertEqual((unit["unknown"], unit["formats"]), (not seen, ["stl"] if seen else []))
+                for bad, code in ((None, "locked"), ("ちがう", "wrong")):
+                    with self.assertRaises(ImportProblem) as e:
+                        self.boxes(name, {name: data}, bad)
+                    self.assertEqual(e.exception.code, code)
+                    self.assertNotIn(password, str(e.exception))
+
+    def test_password_is_not_in_the_command(self):
+        root, seen = self.put({"a.zip": S.ZIP_OLD_LOCK}), []
+        real = importer.subprocess.run
+        with mock.patch.object(importer.subprocess, "run", side_effect=lambda *a, **k: seen.append((a, k.get("env"))) or real(*a, **k)):
+            lib = self.lib()
+            lib.add_unit(importer.plan(os.path.join(root, "a.zip"))[0], password="ひみつ")
+        self.assertTrue(seen)
+        self.assertFalse("ひみつ" in repr(seen))  # 失敗しても、環境変数を画面に出さない
+        lib.db.commit()
+        for base, _, files in os.walk(os.path.join(self.tmp, "lib")):
+            for f in files:
+                with open(os.path.join(base, f), "rb") as fh:
+                    self.assertFalse("ひみつ".encode() in fh.read(), f)
 
     def test_split(self):
-        self.refused("a.part1.rar", S.rar5([("x.stl", S.stl())], volume=True), "分割")
-        self.refused("renamed.rar", S.rar5([("x.stl", S.stl())], volume=True), "分割")
-        self.refused("a.part2.rar", b"x", "分割")
-        self.refused("a.7z.001", S.SEVENZIP[:300], "分割")
-        names = {"a.part1.rar": False, "a.part01.rar": False, "a.part2.rar": True, "a.part10.rar": True, "a.part11.rar": True, "a.r00": True,
-                 "a.rar": False, "a.7z": False, "a.7z.001": False, "a.7z.002": True, "part2.rar": False}
-        self.assertEqual({n: is_split_part(n) for n in names}, names)
+        stl = [("box.stl", S.stl())]
+        named = lambda parts, form: {form % (i + 1): p for i, p in enumerate(parts)}
+        old = lambda parts: dict(zip(["x.rar"] + ["x.r%02d" % i for i in range(99)], parts))
+        z = S.split_zip({"box.stl": S.stl(), "note.txt": b"x" * 500}, 70)
+        cases = [
+            ("x.part1.rar", named(S.rar5(stl, split=300), "x.part%d.rar"), None),
+            ("x.part2.rar", named(S.rar5(stl, split=300), "x.part%d.rar"), None),  # 途中の部分を選んでもよい
+            ("x.part01.rar", named(S.rar5(stl, "secret", split=300), "x.part%02d.rar"), "secret"),
+            ("x.part1.rar", named(S.rar5(stl, "secret", hide=True, split=300), "x.part%d.rar"), "secret"),
+            ("x.part1.rar", named(S.rar3(stl, split=300), "x.part%d.rar"), None),
+            ("x.part1.rar", named(S.rar3(stl, "secret", split=304), "x.part%d.rar"), "secret"),
+            ("x.rar", old(S.rar3(stl, split=300)), None),
+            ("x.7z.001", named(S.cut(S.SEVENZIP_LOCKED_NAMES, 100), "x.7z.%03d"), "secret"),
+            ("x.zip.001", named(S.cut(S.zipped({"box.stl": S.stl()}), 100), "x.zip.%03d"), None),
+            ("x.zip.001", named(S.cut(S.ZIP_AES_LOCK, 100), "x.zip.%03d"), "secret"),
+            ("x.rar.001", named(S.cut(S.rar5(stl), 300), "x.rar.%03d"), None),
+            ("x.zip", dict(named(z[:-1], "x.z%02d"), **{"x.zip": z[-1]}), None),
+        ]
+        for i, (name, files, password) in enumerate(cases):
+            with self.subTest("%d %s" % (i, name)):
+                self.assertGreater(len(files), 1)
+                shutil.rmtree(os.path.join(self.src, "x"), True)
+                self.boxes(name, files, password)
+
+    def test_missing_parts_are_named(self):
+        five = {"y.part%d.rar" % (i + 1): p for i, p in enumerate(S.rar5([("box.stl", S.stl())], split=200))}
+        z = S.split_zip({"box.stl": S.stl()}, 100)
+        cases = [({k: v for k, v in five.items() if k != "y.part2.rar"}, "y.part1.rar", "y.part2.rar"),
+                 ({k: v for k, v in five.items() if k != "y.part1.rar"}, "y.part2.rar", "y.part1.rar"),
+                 ({k: five[k] for k in ("y.part1.rar", "y.part2.rar")}, "y.part1.rar", "y.part3.rar"),
+                 ({"renamed.rar": five["y.part1.rar"]}, "renamed.rar", "足りません"),
+                 ({"y.7z.001": S.SEVENZIP[:300]}, "y.7z.001", "y.7z.002"),
+                 ({"y.7z.002": b"x"}, "y.7z.002", "y.7z.001"),
+                 ({"y.zip.001": S.zipped({"box.stl": S.stl()})[:120]}, "y.zip.001", "y.zip.002"),
+                 ({"y.zip": z[-1]}, "y.zip", "y.z01"),
+                 ({"y.z01": z[0]}, "y.z01", "y.zip")]
+        for files, pick, word in cases:
+            with self.subTest(pick + " " + word):
+                root = self.put(files, os.urandom(4).hex())
+                with self.assertRaises(ImportProblem) as e:
+                    importer.plan(os.path.join(root, pick))
+                self.assertIn(word, str(e.exception))
+
+    def test_sets(self):
+        got = volumes.sets(["a.part1.rar", "a.part2.rar", "a.rar", "b.rar", "b.r00", "b.r01", "c.7z.001", "c.7z.003", "d.zip", "d.z01", "part2.rar", "x.stl", "B2.R00"])
+        self.assertEqual([(s["scheme"], s["parts"], s["missing"]) for s in got], [
+            ("part", ["a.part1.rar", "a.part2.rar"], []), ("single", ["a.rar"], []), ("old", ["b.rar", "b.r00", "b.r01"], []), ("old", ["B2.R00"], ["B2.rar"]),
+            ("bytes", ["c.7z.001", "c.7z.003"], ["c.7z.002"]), ("z", ["d.z01", "d.zip"], []), ("single", ["part2.rar"], [])])
+
+    def test_other_tools(self):
+        """標準の機能で開けないときだけ、入っている展開ソフトを使う。中身は同じ検査を通す。"""
+        data = S.rar3([("sub/box.stl", S.stl()), ("setup.exe", b"MZ")])
+        script = os.path.join(self.tmp, "7zz")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nout=${6#-o}\nmkdir -p \"$out/sub\"\ncp %s/box.stl \"$out/sub/box.stl\"\nln -s /etc/passwd \"$out/l.stl\"\nprintf MZ > \"$out/setup.exe\"\n" % self.tmp)
+        os.chmod(script, 0o755)
+        root = self.put({"a.rar": data})
+        dest, scratch = os.path.join(self.tmp, "d"), os.path.join(self.tmp, "s")
+        job = {"parts": [os.path.join(root, "a.rar")], "kind": "rar", "scheme": "single", "dest": dest, "scratch": scratch, "password": None, "max_files": 10, "max_bytes": 1 << 20, "nested": False}
+
+        def go(content, tools):
+            for d in (dest, scratch):
+                shutil.rmtree(d, True)
+                os.makedirs(d)
+            S.write(self.tmp, {"box.stl": content})
+            with mock.patch.object(unpack, "tools", return_value=tools), mock.patch.object(unpack, "_extract", side_effect=volumes.Problem("x")):
+                return unpack.extract(job)
+        self.assertEqual((go(S.stl(), [(script, "7z")])["files"], os.listdir(dest)), (1, ["sub"]))
+        with self.assertRaises(volumes.Problem):
+            go(b"changed", [(script, "7z")])  # 検査値が合わない
+        with self.assertRaises(volumes.Problem) as e:
+            go(S.stl(), [])
+        self.assertIn("brew install sevenzip", str(e.exception))
 
     def test_broken(self):
         good = S.rar5([("x.stl", S.stl())])
         at = good.index(S.stl()) + 100
         flipped = good[:at] + bytes([good[at] ^ 255]) + good[at + 1:]
         for name, data in {"a.rar": b"Rar!", "b.rar": flipped, "c.rar": good[:200], "d.7z": S.SEVENZIP[:-40], "e.7z": S.SEVENZIP[:60] + b"\0" * 8 + S.SEVENZIP[68:], "f.7z": b""}.items():
-            self.refused(name, data, "中身を正しく読めません")
+            with self.subTest(name), mock.patch.dict(os.environ, {"KATACHI_NO_TOOLS": "1"}):
+                self.refused(name, data, "")
 
     def test_too_big_or_too_many(self):
         data = S.rar5([("a.stl", b"\0" * 3000000), ("b.stl", S.stl())])
@@ -323,11 +436,10 @@ class TestRarAnd7z(Base):
 
     def test_folder_shows_what_cannot_be_opened(self):
         root = self.put({"ok.rar": S.rar5([("ok.stl", S.stl())]), "memo.rar": S.rar5([("memo.txt", b"x")]), "locked.7z": S.SEVENZIP_LOCKED_NAMES,
-                         "big.part1.rar": S.rar5([], volume=True), "big.part2.rar": b"x", "bad.zip": b"x"}, "Downloads")
-        units = {u["title"]: u.get("problem", "") for u in importer.plan(root)}
-        self.assertEqual(set(units), {"ok", "locked.7z", "big.part1.rar", "bad.zip"})
-        self.assertEqual(units["ok"], "")
-        self.assertIn("パスワード", units["locked.7z"])
+                         "big.part1.rar": S.rar5([("a.stl", S.stl())], split=300)[0], "bad.zip": b"x"}, "Downloads")
+        units = {u["title"]: u for u in importer.plan(root)}
+        self.assertEqual({t: (u["locked"], "problem" in u) for t, u in units.items()}, {"ok": (False, False), "locked": (True, False), "big": (False, True), "bad": (False, True)})
+        self.assertIn("big.part2.rar", units["big"]["problem"])
 
     def test_stuck_or_crashed_helper(self):
         root = self.put({"a.rar": S.rar5([("a.stl", S.stl())])})

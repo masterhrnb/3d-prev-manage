@@ -1,5 +1,5 @@
 // 取り込みの小窓。ドラッグ、場所の指定、Poly Haven の3通り。
-import { $, fill, h, toast } from './dom.js';
+import { $, fill, h, isEnter, toast } from './dom.js';
 import { get, post, upload } from './api.js';
 import { bytes, worthSending } from './formats.js';
 import { splitTags } from './detail.js';
@@ -34,7 +34,7 @@ export class Importing {
     this.box?.remove();
     this.content = h('div', { class: 'stack' });
     this.box = h('dialog', {}, this.content);
-    this.box.addEventListener('close', () => this.box.remove());
+    this.box.addEventListener('close', () => { this.box.remove(); post('import/forget').catch(() => {}); });
     document.body.append(this.box);
     this.start();
     this.box.showModal();
@@ -68,7 +68,7 @@ export class Importing {
           this.app.data.mac && h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => pick('folder') }, 'フォルダを選ぶ'), h('button', { onclick: () => pick('file') }, 'ファイルを選ぶ')),
           h('div', { class: 'row' }, path, h('button', { onclick: () => look() }, '調べる'))),
         h('div', { class: 'way' }, h('h3', {}, 'ブラウザーから送る'),
-          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIP・RAR・7zはそのままで大丈夫です。'),
+          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIP・RAR・7zは、分割やパスワード付きでもそのままで大丈夫です。分割は全部まとめて送ってください。'),
           h('div', { class: 'row' }, h('button', { onclick: () => files() }, 'ファイル'), h('button', { onclick: () => files('folder') }, 'フォルダ')))),
       h('div', { class: 'way' }, h('h3', {}, 'Poly Haven から探す'),
         h('p', { class: 'small soft' }, '商用でも使え、作者名の表示もいらない(CC0)モデルの配布サイトです。'),
@@ -82,34 +82,62 @@ export class Importing {
     this.busy('中を調べています…');
     let r;
     try { r = await post('import/plan', { path, mode }); } catch (e) { this.fail(e); return; }
-    const picks = r.units.map(u => !u.problem);
-    const go = h('button', { class: 'primary', disabled: !picks.some(Boolean), onclick: () => this.commit(r.plan, picks.flatMap((on, i) => (on ? [i] : []))) }, '取り込む');
-    const sum = h('span', { class: 'soft' });
-    const recount = () => {
-      const on = r.units.filter((_, i) => picks[i]);
-      sum.textContent = `${on.length}件を選択(${bytes(on.reduce((a, u) => a + u.bytes, 0))})`;
-      go.disabled = !on.length;
-    };
-    const boxes = r.units.map((u, i) => h('input', { type: 'checkbox', checked: picks[i], disabled: Boolean(u.problem), onchange: e => { picks[i] = e.target.checked; recount(); } }));
-    recount();
-    const all = on => { boxes.forEach((b, i) => { b.checked = picks[i] = on && !r.units[i].problem; }); recount(); };
-    const kinds = { folder: 'フォルダ', file: 'ファイル' };
-    fill(this.content,
-      h('h2', {}, r.units.length ? '取り込むものを選んでください' : '3Dモデルが見つかりませんでした'),
-      h('p', { class: 'small soft' }, r.path),
-      r.units.length > 0 && [
-        h('div', { class: 'row' }, h('button', { onclick: () => all(true) }, 'すべて選ぶ'), h('button', { onclick: () => all(false) }, 'すべて外す'), sum),
-        h('ul', { class: 'list' }, r.units.map((u, i) => h('li', {}, h('label', {}, boxes[i], h('span', { class: 'grow' }, u.title, u.problem && h('span', { class: 'small soft' }, h('br'), u.problem)),
-          h('span', { class: 'small soft' }, [u.pack ? { zip: 'ZIP', rar: 'RAR' }[u.pack] ?? '7z' : kinds[u.kind], u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(), bytes(u.bytes)].filter(Boolean).join(' / '))))))],
-      h('p', { class: 'small soft' }, '分け方が違うときは、選び直せます。 ',
-        h('button', { class: 'link', onclick: () => this.plan(path, 'single') }, '全体を1つのまとまりにする'),
-        h('button', { class: 'link', onclick: () => this.plan(path, 'collection') }, '中身を別々にする')),
-      this.footer(h('button', { onclick: () => this.start() }, '戻る'), go));
+    this.choose(r, { path });
   }
 
-  async commit(plan, pick) {
+  /** 見つかったものの一覧。again は、パスワードを入れ直すときの { 番号: 理由 }。 */
+  choose(r, { path, again, before } = {}) {
+    const rows = r.units.map((u, i) => ({ u, i })).filter(({ i }) => !again || i in again);
+    const picks = new Map(rows.map(({ u, i }) => [i, !u.problem]));
+    const words = new Map();
+    const go = h('button', { class: 'primary', onclick: () => this.commit(r, rows.filter(({ i }) => picks.get(i)).map(({ i }) => i), Object.fromEntries(words), { path, before }) }, again ? 'もう一度開く' : '取り込む');
+    const sum = h('span', { class: 'soft' });
+    const recount = () => {
+      const on = rows.filter(({ i }) => picks.get(i));
+      sum.textContent = `${on.length}件を選択(${bytes(on.reduce((a, { u }) => a + u.bytes, 0))})`;
+      go.disabled = !on.length || on.some(({ u, i }) => (u.locked || again) && !words.get(i));
+    };
+    const boxes = rows.map(({ u, i }) => h('input', { type: 'checkbox', checked: picks.get(i), disabled: Boolean(u.problem), onchange: e => { picks.set(i, e.target.checked); recount(); } }));
+    const all = on => { rows.forEach(({ u, i }, n) => { picks.set(i, on && !u.problem); boxes[n].checked = picks.get(i); }); recount(); };
+    const kinds = { folder: 'フォルダ', file: 'ファイル' };
+    const packs = { zip: 'ZIP', rar: 'RAR', '7z': '7z' };
+    const about = u => [packs[u.pack] ?? kinds[u.kind], u.parts > 1 && `${u.parts}つに分割`, u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(),
+      u.unknown && '中身は開くまで分かりません', bytes(u.bytes)].filter(Boolean).join(' / ');
+    const password = (u, i) => {
+      // ブラウザーに保存を勧められないよう、パスワード欄ではなく、伏せ字の普通の欄にする。
+      const box = h('input', { type: 'text', class: 'secret', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'パスワード', 'aria-label': `${u.title} のパスワード`,
+        oninput: e => { words.set(i, e.target.value); recount(); }, onkeydown: e => { if (isEnter(e) && !go.disabled) go.click(); } });
+      const show = h('button', { type: 'button', 'aria-pressed': 'false', onclick: () => { const on = box.classList.toggle('secret'); show.setAttribute('aria-pressed', String(!on)); } }, '見せる');
+      return h('div', { class: 'row unlock' }, box, show);
+    };
+    recount();
+    fill(this.content,
+      h('h2', {}, again ? 'パスワードを確認してください' : rows.length ? '取り込むものを選んでください' : '3Dモデルが見つかりませんでした'),
+      again ? h('p', { class: 'small soft' }, 'パスワードはどこにも保存しません。配布ページに書かれていることが多いです。') : h('p', { class: 'small soft' }, r.path),
+      rows.length > 0 && [
+        !again && h('div', { class: 'row' }, h('button', { onclick: () => all(true) }, 'すべて選ぶ'), h('button', { onclick: () => all(false) }, 'すべて外す'), sum),
+        h('ul', { class: 'list' }, rows.map(({ u, i }, n) => h('li', {}, h('label', {}, boxes[n], h('span', { class: 'grow' }, u.title,
+          (again?.[i] || u.problem) && h('span', { class: 'small warn' }, h('br'), again?.[i] || u.problem)),
+        h('span', { class: 'small soft' }, about(u))), (u.locked || again) && !u.problem && password(u, i))))],
+      !again && rows.some(({ u }) => u.locked) && h('p', { class: 'small soft' }, 'パスワードはどこにも保存しません。分からないものは、チェックを外すと飛ばせます。'),
+      path && !again && h('p', { class: 'small soft' }, '分け方が違うときは、選び直せます。 ',
+        h('button', { class: 'link', onclick: () => this.plan(path, 'single') }, '全体を1つのまとまりにする'),
+        h('button', { class: 'link', onclick: () => this.plan(path, 'collection') }, '中身を別々にする')),
+      this.footer(h('button', { onclick: () => { post('import/forget').catch(() => {}); if (before?.length) this.done(before); else this.start(); } }, again ? '開かずに進む' : '戻る'), go));
+    this.content.querySelector('.unlock input')?.focus();
+  }
+
+  async commit(r, pick, passwords, { path, before = [] } = {}) {
     this.busy(`${pick.length}件を取り込んでいます…`);
-    try { this.done((await post('import/commit', { plan, pick })).results); } catch (e) { this.fail(e); }
+    try {
+      const { results } = await post('import/commit', { plan: r.plan, pick, passwords });
+      const ask = results.filter(x => ['locked', 'wrong'].includes(x.code));
+      const rest = [...before.filter(x => !pick.includes(x.index)), ...results];
+      if (ask.length) {
+        await this.app.reload();
+        this.choose(r, { path, before: rest, again: Object.fromEntries(ask.map(x => [x.index, x.error])) });
+      } else this.done(rest);
+    } catch (e) { this.fail(e); }
   }
 
   async send(list) {
@@ -122,7 +150,8 @@ export class Importing {
       bar.max = list.length;
       for (const [i, x] of list.entries()) { await upload(session, x.path, x.file); bar.value = i + 1; }
       this.busy('取り込んでいます…');
-      this.done((await post('import/finish', { session })).results);
+      const r = await post('import/finish', { session });
+      if (r.plan) this.choose(r); else this.done(r.results);
     } catch (e) { this.fail(e); }
   }
 
@@ -179,7 +208,7 @@ export class Importing {
       try {
         const r = await get('polyhaven/search?q=' + encodeURIComponent(q.value));
         note.textContent = r.total ? `${r.total}件${r.total > r.assets.length ? `(人気順に${r.assets.length}件を表示)` : ''}` : '見つかりませんでした。';
-        fill(out, r.assets.map(a => h('button', { onclick: () => this.choose(a) }, a.thumb && h('img', { src: a.thumb, alt: '', loading: 'lazy' }), a.name)));
+        fill(out, r.assets.map(a => h('button', { onclick: () => this.pickSize(a) }, a.thumb && h('img', { src: a.thumb, alt: '', loading: 'lazy' }), a.name)));
       } catch (e) { note.textContent = e.message; }
     };
     fill(this.content, h('h2', {}, 'Poly Haven から探す'),
@@ -189,7 +218,7 @@ export class Importing {
       this.footer(h('button', { onclick: () => this.start() }, '戻る')));
   }
 
-  async choose(asset) {
+  async pickSize(asset) {
     this.busy('大きさを調べています…');
     try {
       const list = await get('polyhaven/options?id=' + encodeURIComponent(asset.id));

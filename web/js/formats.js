@@ -18,8 +18,9 @@ export const canPreview = item => PREVIEW.includes(item.ext);
 export const worthSending = path => {
   if (path.split('/').some(p => p.startsWith('.') || ['__MACOSX', 'node_modules'].includes(p))) return false;
   const ext = extOf(path);
-  // 分割された圧縮ファイルは開けないが、理由を伝えるために送る。
-  return SEND.has(ext) || /\.7z\.001$/i.test(path) || (ext === '' && /licen[sc]e|readme|credit/i.test(path));
+  // 分割された圧縮ファイルの続きも送る。
+  if (SEND.has(ext) || /\.(?:[r-y]\d\d|z\d\d|(?:7z|zip|rar)\.\d{3,4})$/i.test(path)) return true;
+  return ext === '' && /licen[sc]e|readme|credit/i.test(path);
 };
 
 export const bytes = n => {

@@ -6,15 +6,17 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import unicodedata
 import zipfile
 from urllib.parse import unquote
 
-from . import licenses, macos
-from .formats import ARCHIVES, DOCS, KEEP, MODELS, SIDECARS, TEXTURE_DIRS, TEXTURES, ext_of, is_split_part, stem_of
+from . import licenses, macos, volumes
+from .formats import DOCS, KEEP, MODELS, SIDECARS, TEXTURE_DIRS, TEXTURES, ext_of, stem_of
 
 MAX_FILES = 20000
 MAX_BYTES = 8 * 1024 ** 3
@@ -25,7 +27,7 @@ INFO_NAME = re.compile(r"licen[sc]e|readme|read_me|credit|copying|attribution|so
 GENERIC = {"scene", "model", "source", "untitled", "mesh", "object", "base", "output", "export", "test"}
 
 
-class ImportProblem(Exception):
+class ImportProblem(volumes.Problem):
     """画面にそのまま出せる、取り込めなかった理由。"""
 
 
@@ -215,7 +217,7 @@ def guess_mode(root):
         names = [n for n in os.listdir(root) if not n.startswith(".")]
     except OSError:
         return "collection"
-    if any(ext_of(n) in ARCHIVES for n in names):
+    if any(volumes.part_of(n) for n in names):
         return "collection"
     if any(INFO_NAME.search(n) and ext_of(n) in (DOCS | {""}) and os.path.isfile(os.path.join(root, n)) for n in names):
         return "single"
@@ -233,10 +235,11 @@ def plan(path, mode="auto"):
     if os.path.isfile(path):
         ext = ext_of(path)
         root, name = os.path.dirname(path), os.path.basename(path)
-        if is_split_part(name):
-            raise ImportProblem("分割された圧縮ファイルは開けません。ほかのアプリで1つに展開してから、そのフォルダを取り込んでください。")
-        if ext in ARCHIVES or name.lower().endswith(".7z.001"):
-            return [_archive_unit(path)]
+        if volumes.part_of(name):
+            unit = _archive_unit(root, volumes.set_for(path))
+            if unit.get("problem"):
+                raise ImportProblem(unit["problem"])
+            return [unit]
         if ext not in MODELS:
             raise ImportProblem("対応していない種類のファイルです: " + name)
         files, _ = companions(root, name)
@@ -252,22 +255,38 @@ def plan(path, mode="auto"):
     return units
 
 
-def _archive_unit(path):
-    """圧縮ファイルの中の名前だけを調べる。まだ展開はしない。"""
-    if ext_of(path) == "zip":
-        try:
-            with zipfile.ZipFile(path) as z:
-                infos = [i for i in z.infolist() if not i.is_dir()]
-                names, size = [_zip_name(i) for i in infos], sum(i.file_size for i in infos)
-        except (zipfile.BadZipFile, OSError):
-            raise ImportProblem("ZIPを開けません: " + os.path.basename(path))
-    else:
-        names, size = _unpack("list", path, limit=300)["names"], os.path.getsize(path)
+def _archive_unit(folder, s):
+    """圧縮ファイル(分割なら組の全体)の中の名前だけを調べる。まだ展開はしない。"""
+    parts = [os.path.join(folder, n) for n in s["parts"]]
+    size = sum(os.path.getsize(p) for p in parts)
+    unit = {"kind": "archive", "root": parts[0], "parts": parts, "pack": s["kind"], "scheme": s["scheme"], "files": [], "title": volumes.title_of(s),
+            "origin": parts[0], "models": 0, "nested": False, "formats": [], "bytes": size, "locked": False, "unknown": False}
+    try:
+        if s["missing"]:
+            raise volumes.missing(s["missing"])
+        if s["kind"] == "zip" and s["scheme"] == "single":
+            volumes.check_complete("zip", "single", parts)
+            try:
+                with zipfile.ZipFile(parts[0]) as z:
+                    infos = [i for i in z.infolist() if not i.is_dir()]
+            except (zipfile.BadZipFile, OSError, ValueError):
+                raise ImportProblem("ZIPを開けません。壊れているかもしれません。")
+            names, unit["bytes"] = [_zip_name(i) for i in infos], sum(i.file_size for i in infos)
+            unit["locked"] = any(i.flag_bits & 1 for i in infos)
+        else:
+            got = _unpack({"do": "look", "parts": parts, "kind": s["kind"], "scheme": s["scheme"]}, limit=300)
+            names, unit["locked"] = got["names"], got["locked"]
+    except volumes.Problem as e:
+        # 黙って飛ばすと気づけないので、開けない理由を一覧に出す。
+        unit["problem"] = str(e)
+        return unit
+    if names is None:
+        unit["unknown"] = True
+        return unit
     models = [n for n in names if ext_of(n) in MODELS and not is_junk(n)]
-    nested = any(ext_of(n) in ARCHIVES for n in names)
-    return {"kind": "archive", "root": path, "files": [], "title": stem_of(path), "origin": path,
-            "models": len(group_models(models)), "nested": nested,
-            "formats": sorted({ext_of(n) for n in models}), "bytes": size}
+    unit.update(models=len(group_models(models)), formats=sorted({ext_of(n) for n in models}),
+                nested=any(volumes.part_of(n.rsplit("/", 1)[-1]) for n in names))
+    return unit
 
 
 def _collection(root):
@@ -280,18 +299,10 @@ def _collection(root):
             files.update(companions(root, m)[0])
         used |= files
         units.append(_unit("file", root, sorted(files), stem_of(main), os.path.join(root, main)))
-    for n in plain:
-        if (ext_of(n) in ARCHIVES or n.lower().endswith(".7z.001")) and not is_split_part(n):
-            full = os.path.join(root, n)
-            try:
-                u = _archive_unit(full)
-            except ImportProblem as e:
-                # 黙って飛ばすと気づけないので、開けない理由を一覧に出す。
-                units.append({"kind": "archive", "root": full, "files": [], "title": n, "origin": full, "models": 0,
-                              "nested": False, "formats": [], "bytes": os.path.getsize(full), "problem": str(e)})
-                continue
-            if u["models"] or u["nested"]:
-                units.append(u)
+    for x in volumes.sets(plain):
+        u = _archive_unit(root, x)
+        if u["models"] or u["nested"] or u["unknown"] or u.get("problem"):
+            units.append(u)
     for n in names:
         full = os.path.join(root, n)
         if os.path.islink(full) or not os.path.isdir(full):
@@ -299,7 +310,7 @@ def _collection(root):
         if n.lower() in TEXTURE_DIRS and any(f.startswith(n + "/") for f in used):
             continue
         try:
-            has_archive = any(ext_of(x) in ARCHIVES for x in os.listdir(full))
+            has_archive = any(volumes.part_of(x) for x in os.listdir(full))
         except OSError:
             continue
         units += _collection(full) if has_archive else _single(full, n, full)
@@ -311,45 +322,77 @@ def _collection(root):
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def _unpack(command, path, *args, limit=1800):
-    """RARと7zを、別のプロセスで開く。壊れたファイルで止まっても、アプリは巻き込まれない。"""
+def _unpack(job, limit=1800):
+    """圧縮ファイルを、別のプロセスで開く。壊れたファイルで止まっても、アプリは巻き込まれない。"""
     env = dict(os.environ, PYTHONUTF8="1")
     if macos.IS_MAC:
         env["LC_ALL"] = "en_US.UTF-8"
+    name = os.path.basename(job["parts"][0])
     try:
-        r = subprocess.run([sys.executable, "-m", "app.unpack", command, path] + [str(a) for a in args],
-                           cwd=HOME, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit)
+        # パスワードは引数にせず、標準入力で渡す(引数はほかのソフトから見える)。
+        r = subprocess.run([sys.executable, "-m", "app.unpack"], input=json.dumps(job).encode("utf-8"),
+                           cwd=HOME, env=env, capture_output=True, timeout=limit)
         out = json.loads(r.stdout.decode("utf-8"))
     except subprocess.TimeoutExpired:
-        raise ImportProblem("時間がかかりすぎるため、展開を止めました: " + os.path.basename(path))
+        raise ImportProblem("時間がかかりすぎるため、展開を止めました: " + name) from None
     except (OSError, ValueError):
-        raise ImportProblem("展開の途中で止まりました。ファイルが壊れているかもしれません: " + os.path.basename(path))
+        raise ImportProblem("展開の途中で止まりました。ファイルが壊れているかもしれません: " + name) from None
     if out.get("errno") == 28:
         raise OSError(28, "No space left on device")
     if "error" in out:
-        raise ImportProblem(out["error"])
+        raise ImportProblem(out["error"], out.get("code", ""))
     return out
 
 
-def extract_archive(path, dest, depth=0, budget=None):
+def extract_archive(parts, kind, scheme, dest, scratch, password=None, depth=0, budget=None):
     """必要な種類だけを安全に展開する。中の圧縮ファイルも2段まで開く。戻り値は飛ばした数。"""
     budget = budget if budget is not None else {"files": 0, "bytes": 0}
     nested = depth < 2
-    if ext_of(path) == "zip":
-        skipped = extract_zip(path, dest, nested, budget)
+    os.makedirs(dest, exist_ok=True)
+    plain = False
+    if kind == "zip" and scheme == "single":
+        try:
+            with zipfile.ZipFile(parts[0]) as z:
+                infos = z.infolist()
+        except (zipfile.BadZipFile, OSError, ValueError):
+            raise ImportProblem("ZIPを開けません。壊れているかもしれません。")
+        locked = any(i.flag_bits & 1 for i in infos)
+        # Pythonが知らない圧縮(4GBを超えるZIPで使われるDeflate64など)は、別の機能に任せる。
+        plain = not locked and all(i.compress_type in (0, 8, 12, 14) for i in infos)
+        if locked and password is None:
+            raise ImportProblem("パスワードが付いています。", "locked")
+    if plain:
+        skipped = extract_zip(parts[0], dest, nested, budget)
     else:
-        os.makedirs(dest, exist_ok=True)
-        got = _unpack("extract", path, dest, MAX_FILES - budget["files"], MAX_BYTES - budget["bytes"], int(nested))
+        room = tempfile.mkdtemp(dir=scratch)
+        try:
+            got = _unpack({"do": "extract", "parts": parts, "kind": kind, "scheme": scheme, "dest": dest, "scratch": room, "password": password,
+                           "max_files": MAX_FILES - budget["files"], "max_bytes": MAX_BYTES - budget["bytes"], "nested": nested})
+        finally:
+            shutil.rmtree(room, ignore_errors=True)
         budget["files"] += got["files"]
         budget["bytes"] += got["bytes"]
         skipped = got["skipped"]
-    for rel in [f for f in walk(dest) if ext_of(f) in ARCHIVES] if nested else []:
-        target = os.path.join(dest, *rel.split("/"))
-        inner = os.path.splitext(target)[0]
-        while os.path.exists(inner):
-            inner += "_"
-        skipped += extract_archive(target, inner, depth + 1, budget)
-        os.remove(target)  # 作業用に取り出した内側のもの。元のファイルには触れない。
+    by_dir = {}
+    for rel in walk(dest) if nested else []:
+        if volumes.part_of(rel.rsplit("/", 1)[-1]):
+            by_dir.setdefault(os.path.dirname(rel), []).append(rel.rsplit("/", 1)[-1])
+    for rel, names in by_dir.items():
+        folder = os.path.join(dest, *rel.split("/")) if rel else dest
+        for s in volumes.sets(names):
+            inside = "中に入っている %s: " % s["parts"][0]
+            if s["missing"]:
+                raise ImportProblem(inside + str(volumes.missing(s["missing"])), "missing")
+            inner = os.path.join(folder, volumes.title_of(s))
+            while os.path.exists(inner):
+                inner += "_"
+            files = [os.path.join(folder, n) for n in s["parts"]]
+            try:
+                skipped += extract_archive(files, s["kind"], s["scheme"], inner, scratch, password, depth + 1, budget)
+            except ImportProblem as e:
+                raise ImportProblem(inside + str(e), e.code) from None
+            for f in files:
+                os.remove(f)  # 作業用に取り出した内側のもの。元のファイルには触れない。
     return skipped
 
 
@@ -384,11 +427,9 @@ def extract_zip(path, dest, nested, budget):
             if rel is None or is_junk(rel) or (mode and stat.S_ISLNK(mode)):
                 skipped += 1
                 continue
-            if not keep(rel) and not (nested and ext_of(rel) in ARCHIVES):
+            if not keep(rel) and not (nested and volumes.part_of(rel.rsplit("/", 1)[-1])):
                 skipped += 1
                 continue
-            if info.flag_bits & 0x1:
-                raise ImportProblem("パスワード付きのZIPは開けません: " + os.path.basename(path))
             target = os.path.join(dest, *rel.split("/"))
             os.makedirs(os.path.dirname(target), exist_ok=True)
             budget["files"] += 1
@@ -405,6 +446,8 @@ def extract_zip(path, dest, nested, budget):
                             raise ImportProblem("ZIPを展開すると8GBを超えるため、取り込みを止めました。")
                         out.write(chunk)
             except (zipfile.BadZipFile, NotImplementedError, EOFError, OSError, RuntimeError) as e:
+                if getattr(e, "errno", None) == 28:
+                    raise  # 空き容量がない
                 raise ImportProblem("ZIPの中身を読めません: %s (%s)" % (rel, e))
             except Exception as e:  # zlib.error など
                 if isinstance(e, ImportProblem):
@@ -415,12 +458,12 @@ def extract_zip(path, dest, nested, budget):
 
 # ---------- コピーと情報の読み取り ----------
 
-def stage(unit, dest):
-    """取り込み単位をdestへコピーする。戻り値は飛ばした数。"""
+def stage(unit, dest, scratch, password=None):
+    """取り込み単位をdestへコピーする。scratchは途中の作業に使う空の場所。戻り値は飛ばした数。"""
     if unit.get("problem"):
         raise ImportProblem(unit["problem"])
     if unit["kind"] == "archive":
-        return extract_archive(unit["root"], dest)
+        return extract_archive(unit["parts"], unit["pack"], unit["scheme"], dest, scratch, password)
     if unit["bytes"] > MAX_BYTES or len(unit["files"]) > MAX_FILES:
         raise ImportProblem("大きすぎるため取り込めません(上限は8GB、%d個)。" % MAX_FILES)
     for rel in unit["files"]:

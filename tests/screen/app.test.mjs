@@ -181,25 +181,54 @@ test('ブラウザーから送る', async () => {
   app.importing.close();
 });
 
-test('開けない圧縮ファイルは、理由を見せて選べなくする', async () => {
+test('パスワード付きと分割を、画面で聞いて開く', async () => {
   const dir = path.join(server.tmp, 'archives');
   execFileSync(process.env.PYTHON ?? 'python3', ['-c', `import sys; from tests import samples as S
-S.write(sys.argv[1], {"crate.7z": S.SEVENZIP, "locked.7z": S.SEVENZIP_LOCKED_NAMES, "box.rar": S.rar5([("rar箱.ply", S.ply(points=True) + b" ")])})`, dir], { cwd: root });
+box = lambda n: S.stl() + bytes(n)
+parts = S.rar5([("sent.stl", box(3))], "ひみつ", split=400)
+S.write(sys.argv[1], {"crate.7z": S.SEVENZIP, "locked.rar": S.rar5([("locked.stl", box(1))], "ひみつ", hide=True), "box.rar": S.rar5([("rar箱.ply", S.ply(points=True) + b" ")]),
+  "lack.part1.rar": S.rar5([("x.stl", box(2))], split=400)[0]})
+S.write(sys.argv[1] + "-sent", {"send.part%d.rar" % (i + 1): p for i, p in enumerate(parts)})`, dir], { cwd: root });
   app.importing.open();
   const box = document.querySelector('dialog');
   box.querySelector('input[type=text]').value = dir;
   click('調べる', box);
   await until(() => box.querySelector('.list'), '一覧');
   const rows = [...box.querySelectorAll('.list li')];
-  assert.deepEqual(rows.map(r => r.querySelector('input').disabled), [false, false, true]);
-  assert.match(text(rows[2]), /パスワード付きの7zは開けません/);
+  assert.deepEqual(rows.map(r => r.querySelector('input[type=checkbox]').disabled), [false, false, true, false]);
+  assert.match(text(rows[2]), /足りません: lack\.part2\.rar/);
   assert.match(text(rows[0]), /RAR \/ PLY/);
-  click('すべて選ぶ', box);
-  assert.match(text(box), /2件を選択/);
+  assert.match(text(rows[3]), /中身は開くまで分かりません/);
+  assert.ok(button('取り込む', box).disabled, 'パスワードを入れるまで押せない');
+  const secret = box.querySelector('.unlock input');
+  assert.equal(secret.type, 'text');
+  assert.ok(secret.classList.contains('secret'));
+  click('見せる', box);
+  assert.ok(!secret.classList.contains('secret'));
+  dump('password');
+  type(secret, 'ちがう', 'x');
   click('取り込む', box);
-  await until(() => /2件を取り込みました/.test(text(box)), '取り込み');
-  assert.ok(app.data.items.some(i => i.name === 'Wooden Crate') && app.data.items.some(i => i.name === 'rar箱'));
+  await until(() => /パスワードを確認してください/.test(text(box)), '入れ直し');
+  assert.match(text(box.querySelector('.list')), /パスワードが違います/);
+  assert.equal(box.querySelectorAll('.list li').length, 1, '開けなかったものだけ');
+  dump('password-again');
+  type(box.querySelector('.unlock input'), 'ひみつ', 'Enter');
+  await until(() => /3件を取り込みました/.test(text(box)), '取り込み');
+  for (const n of ['Wooden Crate', 'rar箱', 'locked']) assert.ok(app.data.items.some(i => i.name === n), n);
   app.importing.close();
+
+  const { worthSending } = await import('../../web/js/formats.js');
+  assert.deepEqual(['a.r00', 'a.z01', 'a.7z.001', 'a.zip.012', 'a.part2.rar', 'a.001', 'a.rar.exe'].map(worthSending), [true, true, true, true, true, false, false]);
+  const sent = fs.readdirSync(dir + '-sent').map(n => ({ path: n, file: new Blob([fs.readFileSync(path.join(dir + '-sent', n))]) }));
+  assert.ok(sent.length > 1);
+  app.importing.send(sent);
+  const again = await until(() => document.querySelector('dialog .unlock input'), 'パスワードの欄');
+  assert.match(text(document.querySelector('dialog .list')), /RAR \/ \dつに分割/);
+  type(again, 'ひみつ', 'Enter');
+  await until(() => /1件を取り込みました/.test(document.querySelector('dialog')?.textContent ?? ''), '送った分');
+  assert.ok(app.data.items.some(i => i.name === 'sent'));
+  app.importing.close();
+  await until(() => !fs.readdirSync(path.join(server.tmp, 'lib')).some(n => n.includes('work')) || fs.readdirSync(path.join(server.tmp, 'lib/work')).length === 0, '送ったファイルの片づけ');
 });
 
 test('Poly Havenは、同意するまでつながない', async () => {

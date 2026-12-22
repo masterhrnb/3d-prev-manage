@@ -155,13 +155,13 @@ class Library:
     def work_dir(self):
         return tempfile.mkdtemp(dir=self.work)
 
-    def add_unit(self, unit, defaults=None):
+    def add_unit(self, unit, defaults=None, password=None):
         """取り込み単位を1つ登録する。同じ中身がすでにあれば、その分は登録しない。"""
         defaults = defaults or {}
         with self.import_lock:
-            tmp = self.work_dir()
+            tmp, scratch = self.work_dir(), self.work_dir()
             try:
-                skipped = importer.stage(unit, tmp)
+                skipped = importer.stage(unit, tmp, scratch, password)
                 found = importer.describe(tmp, unit)
                 pid, now = new_id(), time.time()
                 added, same = [], []
@@ -195,6 +195,7 @@ class Library:
                 return {"title": unit["title"], "added": added, "same": same, "skipped": skipped}
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
+                shutil.rmtree(scratch, ignore_errors=True)
 
     # ---------- 整理 ----------
 

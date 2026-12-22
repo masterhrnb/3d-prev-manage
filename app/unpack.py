@@ -1,113 +1,31 @@
-"""RARと7zを開く。Macに最初から入っている libarchive を使うので、追加で入れるものはない。
+"""圧縮ファイルを開く。Macに最初から入っている libarchive を使うので、追加で入れるものはない。
 
+パスワードと分割は、先に unlock.py と volumes.py が外す。
 他人が作ったファイルを読むので、アプリ本体とは別のプロセスで動かす(importer が呼ぶ)。
 元のファイルは読むだけ。リンクは作らず、保存先の外へ出る名前は飛ばす。
 
-    python3 -m app.unpack list    ファイル
-    python3 -m app.unpack extract ファイル 保存先 上限個数 上限バイト 入れ子も残すか(0/1)
+    python3 -m app.unpack        頼みごとは標準入力のJSONで受け取り、答えも標準出力のJSONで返す。
+
+パスワードを引数や環境変数に入れないのは、ほかのソフトから見えてしまうため。
 """
 import ctypes
 import ctypes.util
 import json
 import locale
 import os
+import shutil
+import subprocess
 import sys
+import time
 import zlib
+
+from . import unlock, volumes
+from .volumes import Problem
 
 EOF, OK, WARN = 1, 0, -20
 REG, LINK = 0o100000, 0o120000
-PASSWORD = "パスワード付きの%sは開けません。ほかのアプリで展開してから、そのフォルダを取り込んでください。"
-SPLIT = "分割された%sは開けません。ほかのアプリで1つに展開してから、そのフォルダを取り込んでください。"
-BROKEN = "%sの中身を正しく読めません。壊れているか、Mac標準の機能では開けない作り方です。ほかのアプリで展開できたら、そのフォルダを取り込んでください。"
-
-
-class Problem(Exception):
-    """画面にそのまま出せる、開けなかった理由。"""
-
-
-def kind_of(path):
-    return "7z" if path.lower().endswith((".7z", ".7z.001")) else "RAR"
-
-
-def _vint(data, at):
-    value = shift = 0
-    while at < len(data) and shift < 64:
-        b = data[at]
-        value |= (b & 0x7F) << shift
-        at, shift = at + 1, shift + 7
-        if not b & 0x80:
-            return value, at
-    return 0, at
-
-
-def rar_blocks(path):
-    """RARの見出しだけを自分でたどり、ファイルごとの検査値(CRC32)を返す。
-
-    libarchiveは版によって、分割の1つ目だけ・鍵付き・一部が壊れたRAR5でも、成功したと答えることがある。
-    見出しは圧縮されていないので、開く前に確かめ、取り出したあとの照合にも使う。
-    """
-    size = os.path.getsize(path)
-    crcs, ended = [], False
-    with open(path, "rb") as f:
-        magic = f.read(8)
-        if magic == b"Rar!\x1a\x07\x01\x00":
-            at = 8
-            while at < size and not ended:
-                f.seek(at)
-                head = f.read(16)
-                length, p = _vint(head, 4)
-                if not length or length > 1 << 21:
-                    raise Problem(BROKEN % "RAR")
-                f.seek(at + p)
-                head = f.read(length)
-                at += p + length
-                kind, p = _vint(head, 0)
-                flags, p = _vint(head, p)
-                extra, p = _vint(head, p) if flags & 1 else (0, p)
-                data, p = _vint(head, p) if flags & 2 else (0, p)
-                if kind == 4:
-                    raise Problem(PASSWORD % "RAR")
-                if kind == 1 and _vint(head, p)[0] & 1 or kind == 2 and flags & 0x18:
-                    raise Problem(SPLIT % "RAR")
-                if kind == 2:
-                    what, p = _vint(head, p)
-                    p = _vint(head, _vint(head, p)[1])[1] + (4 if what & 2 else 0)
-                    crcs.append(int.from_bytes(head[p:p + 4], "little") if what & 4 and not what & 1 else None)
-                    e = length - extra
-                    while extra and e < length:
-                        n, e = _vint(head, e)
-                        if _vint(head, e)[0] == 1:
-                            raise Problem(PASSWORD % "RAR")
-                        if not n:
-                            break
-                        e += n
-                ended = kind == 5
-                at += data
-        elif magic[:7] == b"Rar!\x1a\x07\x00":
-            at = 7
-            while at < size and not ended:
-                f.seek(at)
-                head = f.read(40)
-                if len(head) < 7:
-                    break
-                kind, flags, length = head[2], int.from_bytes(head[3:5], "little"), int.from_bytes(head[5:7], "little")
-                if length < 7:
-                    raise Problem(BROKEN % "RAR")
-                if kind == 0x73 and flags & 0x80 or kind == 0x74 and flags & 4:
-                    raise Problem(PASSWORD % "RAR")
-                if kind == 0x73 and flags & 1 or kind == 0x74 and flags & 3:
-                    raise Problem(SPLIT % "RAR")
-                data = int.from_bytes(head[7:11], "little") if flags & 0x8000 or kind == 0x74 else 0
-                if kind == 0x74:
-                    data += int.from_bytes(head[32:36], "little") << 32 if flags & 0x100 else 0
-                    crcs.append(int.from_bytes(head[16:20], "little") if flags & 0xE0 != 0xE0 else None)
-                ended = kind == 0x7B
-                at += length + data
-        else:
-            return None  # 自己展開型(先頭が別の中身)など。libarchiveの確認だけに任せる。
-        if at > size:
-            raise Problem(BROKEN % "RAR")
-    return crcs
+BROKEN = unlock.BROKEN
+HELP = "Macの標準の機能だけでは開けない作り方の%sです。無料の7-Zipを入れると開けることがあります。「ターミナル」で brew install sevenzip を実行してから、もう一度取り込んでください。"
 
 
 def load():
@@ -125,7 +43,7 @@ def load():
     for name, result, args in (
             ("archive_read_new", P, []), ("archive_read_free", I, [P]), ("archive_error_string", C, [P]),
             ("archive_read_support_format_rar", I, [P]), ("archive_read_support_format_rar5", I, [P]),
-            ("archive_read_support_format_7zip", I, [P]), ("archive_read_open_filename", I, [P, C, ctypes.c_size_t]),
+            ("archive_read_support_format_7zip", I, [P]), ("archive_read_support_format_zip", I, [P]), ("archive_read_add_passphrase", I, [P, C]), ("archive_read_open_filename", I, [P, C, ctypes.c_size_t]),
             ("archive_read_next_header", I, [P, ctypes.POINTER(P)]), ("archive_read_data", ctypes.c_ssize_t, [P, P, ctypes.c_size_t]),
             ("archive_entry_pathname_utf8", C, [P]), ("archive_entry_pathname_w", ctypes.c_wchar_p, [P]), ("archive_entry_pathname", C, [P]),
             ("archive_entry_hardlink_utf8", C, [P]), ("archive_entry_hardlink", C, [P]), ("archive_entry_filetype", ctypes.c_uint, [P]),
@@ -139,14 +57,21 @@ def load():
 
 
 class Reader:
-    def __init__(self, path):
-        self.path, self.kind = path, kind_of(path)
+    def __init__(self, path, kind, password=None):
+        self.kind, self.password = kind, password
         self.lib = load()
         self.a = self.lib.archive_read_new()
-        for name in ("rar", "rar5", "7zip"):
+        for name in {"zip": ["zip"], "rar": ["rar", "rar5"], "7z": ["7zip"]}[kind]:
             fn = getattr(self.lib, "archive_read_support_format_" + name, None)
             if fn:
                 fn(self.a)
+        if password is not None and kind == "zip":
+            # ZIPはパスワードの文字コードが決まっていないので、日本語はUTF-8とシフトJISの両方で渡す。
+            for enc in ("utf-8", "cp932"):
+                try:
+                    self.lib.archive_read_add_passphrase(self.a, password.encode(enc))
+                except UnicodeEncodeError:
+                    pass
         self.check(self.lib.archive_read_open_filename(self.a, os.fsencode(path), 1 << 16))
 
     def close(self):
@@ -156,7 +81,11 @@ class Reader:
         if code < OK:
             text = (self.lib.archive_error_string(self.a) or b"").decode("utf-8", "replace")
             print(text, file=sys.stderr)
-            raise Problem((PASSWORD if "ncrypt" in text else BROKEN) % self.kind)
+            if self.password is not None:
+                raise Problem(unlock.WRONG_OR_BROKEN, "wrong")
+            if "ncrypt" in text or "assphrase" in text:
+                raise Problem(unlock.LOCKED, "locked")
+            raise Problem(BROKEN % self.kind.upper().replace("7Z", "7z"))
 
     def _text(self, entry, what):
         fn = getattr(self.lib, "archive_entry_%s_utf8" % what, None)
@@ -185,8 +114,8 @@ class Reader:
             # 名前の文字コードの警告(WARN)だけなら続ける。
             if code < WARN or (code < OK and not self._text(entry, "pathname")):
                 self.check(code)
-            if self.lib.archive_entry_is_encrypted(entry) if hasattr(self.lib, "archive_entry_is_encrypted") else False:
-                raise Problem(PASSWORD % self.kind)
+            if self.password is None and hasattr(self.lib, "archive_entry_is_encrypted") and self.lib.archive_entry_is_encrypted(entry):
+                raise Problem(unlock.LOCKED, "locked")
             link = self._text(entry, "hardlink")
             yield self._text(entry, "pathname") or "", self.lib.archive_entry_filetype(entry) & 0o170000, link, entry
 
@@ -205,28 +134,189 @@ class Reader:
         return self.lib.archive_entry_size(entry) if self.lib.archive_entry_size_is_set(entry) else None
 
 
-def precheck(path):
-    if kind_of(path) == "RAR":
-        return rar_blocks(path)
-    if path.lower().endswith(".001"):
-        raise Problem(SPLIT % "7z")
+def look(parts, kind, scheme):
+    """展開せずに分かることだけを答える。{"names": 名前か None, "locked": 鍵付きか}"""
+    volumes.check_complete(kind, scheme, parts)
+    joined = scheme in ("bytes", "z") and len(parts) > 1
+    if kind == "rar" and not joined:
+        try:
+            info, _ = unlock.rar(parts, None, need=False)
+        except Problem as e:
+            if e.code != "locked":
+                raise
+            return {"names": None, "locked": True}
+        if info:
+            return {"names": info["names"], "locked": info["locked"]}
+    if joined:
+        return {"names": None, "locked": False}  # つないでみるまで分からない
+    hidden = locked = False
+    if kind == "7z":
+        info, _ = unlock.seven(parts[0], None, need=False)
+        hidden, locked = info["hidden"], info["locked"]
+    if hidden:
+        return {"names": None, "locked": True}
+    found = []
+    r = Reader(parts[0], kind)
+    try:
+        for name, what, link, _ in r:
+            if what in (REG, 0) or link:
+                found.append(name)
+    except Problem as e:
+        if not (locked or e.code == "locked"):
+            raise
+        return {"names": None, "locked": True}
+    finally:
+        r.close()
+    return {"names": found, "locked": locked}
+
+
+def ready(parts, kind, scheme, password, scratch):
+    """分割とパスワードを外した1つのファイルを用意する。(パス, 照合用の値, 残ったパスワード)"""
+    volumes.check_complete(kind, scheme, parts)
+    path, plain = parts[0], os.path.join(scratch, "plain." + kind)
+    if scheme in ("bytes", "z") and len(parts) > 1:
+        path = os.path.join(scratch, "joined." + kind)
+        (volumes.join_zip if scheme == "z" else volumes.join)(parts, path)
+        parts = [path]
+    if kind == "zip":
+        return path, None, password
+    info, write = unlock.rar(parts, password) if kind == "rar" else unlock.seven(path, password)
+    if write:
+        try:
+            with open(plain, "w+b") as out:
+                write(out)
+        except (EOFError, IndexError, ValueError):
+            raise Problem(unlock.WRONG_OR_BROKEN if info["locked"] else BROKEN % kind, "wrong" if info["locked"] else "")
+        if path in parts and path.startswith(scratch):
+            os.remove(path)  # つないだ作業用のファイル
+        path = plain
+    return path, info, password if info and info["locked"] else None
+
+
+def tools():
+    """このMacに入っている、別の展開ソフト。勝手には入れない。[(場所, 種類)]"""
+    if os.environ.get("KATACHI_NO_TOOLS"):
+        return []
+    places = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+    found = []
+    for name, kind in (("7zz", "7z"), ("7z", "7z"), ("unar", "unar")):
+        hit = next((os.path.join(p, name) for p in places if os.access(os.path.join(p, name), os.X_OK)), None)
+        if hit:
+            found.append((hit, kind))
+    return found
+
+
+def _run_tool(tool, kind, path, password, out, job):
+    """展開ソフトを動かす。大きくなりすぎたら途中で止める。戻り値は、うまくいったか。"""
+    args = [tool, "x", "-y", "-bd", "-bso0", "-bsp0", "-o" + out, path] if kind == "7z" else [tool, "-q", "-f", "-D", "-o", out, path]
+    # 7-Zipには、パスワードを画面から打つのと同じ形で渡す。引数には書かない。
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        try:
+            p.stdin.write((password or "").encode("utf-8") + b"\n")
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        while p.poll() is None:
+            time.sleep(0.1)
+            count = size = 0
+            for base, _, names in os.walk(out):
+                for n in names:
+                    try:
+                        size += os.lstat(os.path.join(base, n)).st_size
+                    except OSError:
+                        continue
+                    count += 1
+            if size > job["max_bytes"] or count > 5 * job["max_files"] + 1000:
+                raise Problem("展開すると大きくなりすぎるため、取り込みを止めました(上限は8GB)。", "big")
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+    return p.returncode == 0
+
+
+def by_tool(path, info, password, job, label):
+    """標準の機能で開けなかったものを、入っていれば別の展開ソフトで開く。取り出した中身は同じ検査を通す。"""
+    from .importer import is_junk, keep, safe_rel
+    if info is None:
+        links = False
+        r = Reader(path, job["kind"], password)
+        try:
+            links = any(kind == LINK for _, kind, _, _ in r)
+        finally:
+            r.close()
+    else:
+        links = info.get("links")
+    if links:
+        # 保存先の外へ書かれるおそれがあるので、ほかのソフトには任せない。
+        raise Problem("ほかの場所を指すリンクが入っているため、安全のために展開を止めました。ほかのアプリで展開してから、そのフォルダを取り込んでください。")
+    known = {c for c in (info or {}).get("crcs") or [] if c is not None}
+    for i, (tool, kind) in enumerate(tools()):
+        if password and kind == "unar":
+            continue  # 引数でしかパスワードを渡せない
+        out = os.path.join(job["scratch"], "tool%d" % i)
+        os.makedirs(out)
+        if not _run_tool(tool, kind, path, password, out, job):
+            continue
+        files, skipped, total, good = [], 0, 0, True
+        for base, dirs, names in os.walk(out):
+            for n in names:
+                full = os.path.join(base, n)
+                rel = safe_rel(os.path.relpath(full, out))
+                if os.path.islink(full) or rel is None or is_junk(rel) or not (keep(rel) or (job["nested"] and volumes.part_of(n))):
+                    skipped += 1
+                    continue
+                crc = size = 0
+                for chunk in _read(full):
+                    crc, size = zlib.crc32(chunk, crc), size + len(chunk)
+                good = good and (not known or None in info["crcs"] or info.get("tweaks") or crc in known)
+                files.append((full, rel))
+                total += size
+        if not good:
+            continue
+        if len(files) > job["max_files"]:
+            raise Problem("%sの中のファイルが多すぎます(上限%d個)。" % (label, job["max_files"]), "big")
+        for full, rel in files:
+            target = os.path.join(job["dest"], *rel.split("/"))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.move(full, target)
+        return {"skipped": skipped, "files": len(files), "bytes": total}
     return None
 
 
-def names(path):
-    precheck(path)
-    r = Reader(path)
+def extract(job):
+    label = {"zip": "ZIP", "rar": "RAR"}.get(job["kind"], "7z")
+    path, info, password = job["parts"][0], None, job.get("password")
     try:
-        return [n for n, kind, link, _ in r if kind in (REG, 0) or link]
-    finally:
-        r.close()
+        try:
+            path, info, password = ready(job["parts"], job["kind"], job["scheme"], password, job["scratch"])
+        except Problem as e:
+            if e.code != "old":
+                raise
+            info, _ = unlock.rar(job["parts"], password, need=False)
+            raise
+        return _extract(job, path, info, password, label)
+    except Problem as e:
+        if e.code in ("locked", "missing", "big") or (e.code == "wrong" and info is None and job["kind"] != "zip"):
+            raise
+        for name in os.listdir(job["dest"]):
+            full = os.path.join(job["dest"], name)
+            shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
+        # 鍵を外したあとのファイルなら、パスワードはもういらない。
+        got = by_tool(path, info, password if e.code == "old" or job["kind"] == "zip" else None, job, label)
+        if got:
+            return got
+        if e.code == "wrong" or tools():
+            raise
+        raise Problem(HELP % label)
 
 
-def extract(path, dest, max_files, max_bytes, nested):
-    from .formats import ARCHIVES, ext_of
+def _extract(job, path, info, password, label):
     from .importer import is_junk, keep, safe_rel
-    crcs = precheck(path)
-    r = Reader(path)
+    crcs, tweaks = (info or {}).get("crcs"), (info or {}).get("tweaks")
+    dest = job["dest"]
+    r = Reader(path, job["kind"], password)
     skipped = files = total = 0
     try:
         for at, (name, kind, link, entry) in enumerate(r):
@@ -234,12 +324,12 @@ def extract(path, dest, max_files, max_bytes, nested):
                 skipped += kind == LINK
                 continue
             rel = safe_rel(name)
-            if rel is None or is_junk(rel) or not (keep(rel) or (nested and ext_of(rel) in ARCHIVES)):
-                skipped += 1
+            if rel is None or name.endswith("/") or is_junk(rel) or not (keep(rel) or (job["nested"] and volumes.part_of(os.path.basename(rel)))):
+                skipped += not name.endswith("/")
                 continue
             files += 1
-            if files > max_files:
-                raise Problem("%sの中のファイルが多すぎます(上限%d個)。" % (r.kind, max_files))
+            if files > job["max_files"]:
+                raise Problem("%sの中のファイルが多すぎます(上限%d個)。" % (label, job["max_files"]), "big")
             target = os.path.join(dest, *rel.split("/"))
             os.makedirs(os.path.dirname(target), exist_ok=True)
             source = None
@@ -256,14 +346,16 @@ def extract(path, dest, max_files, max_bytes, nested):
                 for chunk in chunks:
                     wrote += len(chunk)
                     total += len(chunk)
-                    if total > max_bytes:
-                        raise Problem("%sを展開すると大きくなりすぎるため、取り込みを止めました(上限は8GB)。" % r.kind)
+                    if total > job["max_bytes"]:
+                        raise Problem("%sを展開すると大きくなりすぎるため、取り込みを止めました(上限は8GB)。" % label, "big")
                     out.write(chunk)
                     crc = zlib.crc32(chunk, crc)
             want = None if source else r.declared(entry)
             sure = crcs[at] if crcs and at < len(crcs) and not source else None
+            if sure is not None and tweaks and tweaks[at]:
+                crc = tweaks[at](crc)
             if (want is not None and want != wrote) or (sure is not None and sure != crc):
-                raise Problem(BROKEN % r.kind)
+                raise Problem(unlock.WRONG_OR_BROKEN if password else BROKEN % label, "wrong" if password else "")
     finally:
         r.close()
     return {"skipped": skipped, "files": files, "bytes": total}
@@ -274,18 +366,16 @@ def _read(path):
         yield from iter(lambda: f.read(1 << 18), b"")
 
 
-def main(argv):
+def main():
     try:
         locale.setlocale(locale.LC_CTYPE, "")
     except locale.Error:
         pass
+    job = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     try:
-        if argv[0] == "list":
-            out = {"names": names(argv[1])}
-        else:
-            out = extract(argv[1], argv[2], int(argv[3]), int(argv[4]), argv[5] == "1")
+        out = look(job["parts"], job["kind"], job["scheme"]) if job["do"] == "look" else extract(job)
     except Problem as e:
-        out = {"error": str(e)}
+        out = {"error": str(e), "code": e.code}
     except OSError as e:
         out = {"error": "ファイルを扱えませんでした: %s" % (e.strerror or e), "errno": e.errno}
     sys.stdout.write(json.dumps(out))
@@ -293,4 +383,4 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

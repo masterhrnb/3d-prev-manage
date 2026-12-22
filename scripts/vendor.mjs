@@ -3,6 +3,7 @@
 //         node scripts/vendor.mjs <node_modules の場所>
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const modules = path.resolve(process.argv[2]), src = path.join(modules, 'three');
 const dest = path.resolve(import.meta.dirname, '../web/vendor/three');
@@ -31,6 +32,11 @@ for (const rel of [...seen].sort()) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.copyFileSync(path.join(src, rel), out);
 }
+// 圧縮画像(KTX2)を開く作業場。three.jsは動くときに組み立てるが、画面の安全の決まりに触れるので、同じものを先にファイルにしておく。
+const { KTX2Loader } = await import(pathToFileURL(path.join(src, 'examples/jsm/loaders/KTX2Loader.js')).href), worker = KTX2Loader.BasisWorker.toString();
+fs.writeFileSync(path.join(dest, 'basis-worker.js'), ['// scripts/vendor.mjs が、KTX2Loader.js(three.js、MIT)の BasisWorker から作ったもの。',
+  "importScripts('jsm/libs/basis/basis_transcoder.js');", ...['EngineFormat', 'EngineType', 'TranscoderFormat', 'BasisFormat'].map(k => `let _${k} = ${JSON.stringify(KTX2Loader[k])};`),
+  worker.slice(worker.indexOf('{') + 1, worker.lastIndexOf('}')).trimEnd(), ''].join('\n'));
 const { version } = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
 fs.writeFileSync(path.join(dest, 'VERSION'), `three ${version}\n`);
 console.log(`three ${version}: ${seen.size} files`);

@@ -208,7 +208,7 @@ def main(kind):
                     wrong.append(n + ": " + note)
                 if n in shots:
                     time.sleep(0.5)
-                    b.shot("detail-" + n)
+                    b.shot("detail-" + "".join(c for c in n if c.isalnum() or c == "-"))
             except AssertionError as e:
                 wrong.append(str(e))
             b.click(b.button("← 棚に戻る"))
@@ -233,6 +233,8 @@ def main(kind):
             raise AssertionError("形が違います: %s" % bad)
         return details(["step-box", "ifc-box", "blend-box", "splat-box", "bvh-box"], ("step-box", "splat-box"))
 
+    shown = {}
+
     def packed():
         os.makedirs(os.path.join(tmp, "packed"))
         names = ["coffeemat", "facecap", "LittlestTokyo"]
@@ -242,14 +244,16 @@ def main(kind):
         take(os.path.join(tmp, "packed"), len(names))
         finish(len(names))
         b.until("document.querySelectorAll('#shelf .blank').length === 0 && document.querySelector('#work').hidden", "見本画像", 180)
-        print("画像認識", {i["name"]: i["stats"].get("seen") for i in state() if i["name"] in names}, flush=True)
-        failed = {i["name"]: i["stats"] for i in state() if i["name"] in names and (i["stats"].get("failed") or not i["stats"].get("triangles") or not i["stats"].get("textures"))}
+        print("画像認識", {i["name"]: i["stats"].get("seen") for i in state() if i["main"].endswith(tuple(n + ".glb" for n in names))}, flush=True)
+        shown.update({n: i["name"] for i in state() for n in names if os.path.basename(i["main"]) == n + ".glb"})
+        failed = {i["name"]: i["stats"] for i in state() if i["name"] in shown.values() and (i["stats"].get("failed") or not i["stats"].get("triangles") or not i["stats"].get("textures"))}
         if failed:
             raise AssertionError(str(failed)[:300])
-        return details(names, names)
+        return details(list(shown.values()), list(shown.values()))
 
     def written():
         ids = {i["name"]: i["id"] for i in state()}
+        ids["coffeemat"] = ids[shown["coffeemat"]]
         out = []
         for name, kind in (("coffeemat", "glb"), ("coffeemat", "usdz"), ("step-box", "stl"), ("gltf-box", "obj"), ("gltf-box", "ply"), ("blend-box", "usdz")):
             r = b.wait("""const { convertModel } = await import('/js/output.js'), THREE = await import('three');
@@ -262,6 +266,8 @@ def main(kind):
 
     def compare():
         for n in ("gltf-box", "step-box"):
+            # 後ろのほうのカードは、近くまで送ると出てくる
+            b.until("[...document.querySelectorAll('#shelf .card .name')].some(x => x.textContent === arguments[0]) || (document.querySelector('#shelf').parentElement.scrollTo(0, 1e6), false)", n, 20, n)
             b.click(b.run("return [...document.querySelectorAll('#shelf .card')].find(c => c.querySelector('.name').textContent === arguments[0]).querySelector('.pick')", n)[KEY])
         b.click(b.button("並べて比べる"))
         b.until("document.querySelectorAll('dialog.compare .facts dt').length >= 8", "2つの表示")

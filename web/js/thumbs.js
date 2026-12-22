@@ -2,6 +2,7 @@
 import { look, post, putThumb } from './api.js';
 import { bytes, canPreview } from './formats.js';
 
+const WAIT = 180e3; // これより長くかかるものは、いったん飛ばして次へ進む
 const LIMIT = 200e6; // これより大きいものは、開いたときに作る
 const TRYING = 'katachi-trying';
 
@@ -39,7 +40,9 @@ export class Thumbs {
         localStorage.setItem(TRYING, item.id);
         try {
           stage ??= this.makeStage();
-          const stats = await stage.show(item);
+          let clock;
+          const late = new Promise((_, no) => { clock = setTimeout(() => no(Object.assign(new Error('時間がかかりすぎたので、見本画像を作るのをやめました。'), { late: true })), WAIT); });
+          const stats = await Promise.race([stage.show(item), late]).finally(() => clearTimeout(clock));
           // 前の版で登録したものは、形の特徴だけを調べて、見本画像はそのまま残す。
           const change = { stats: { ...stats, shape: stats.shape ?? null, seen: item.stats.seen } };
           if (!item.thumb) change.thumb = await saveThumb(stage, item);
@@ -48,6 +51,7 @@ export class Thumbs {
           made++;
         } catch (e) {
           if (e?.no3d) { note = e.message; this.queue = []; break; } // モデルのせいではないので、失敗の印は付けない
+          if (e?.late) { stage?.dispose(); stage = null; }
           const stats = item.thumb ? { ...item.stats, shape: null } : { failed: String(e?.message ?? e).slice(0, 200) };
           await post('items/stats', { id: item.id, stats }).catch(() => {});
           this.onDone(item.id, { stats });

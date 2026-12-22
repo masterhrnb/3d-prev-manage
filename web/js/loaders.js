@@ -106,7 +106,16 @@ async function gltf(url, manager, renderer) {
   }
   if (head.includes('KHR_texture_basisu') && renderer) {
     const { KTX2Loader } = await mod('KTX2Loader');
-    gpu ??= new KTX2Loader().setTranscoderPath(LIB + 'libs/basis/').detectSupport(renderer);
+    if (!gpu) {
+      gpu = new KTX2Loader().setTranscoderPath(LIB + 'libs/basis/').detectSupport(renderer);
+      await gpu.init();
+      // 作業場を、決まりの違うファイルから始める(scripts/vendor.mjs を参照)。
+      gpu.workerPool.setWorkerCreator(() => {
+        const worker = new Worker(new URL('../vendor/three/basis-worker.js', import.meta.url)), transcoderBinary = gpu.transcoderBinary.slice(0);
+        worker.postMessage({ type: 'init', config: gpu.workerConfig, transcoderBinary }, [transcoderBinary]);
+        return worker;
+      });
+    }
     loader.setKTX2Loader(gpu);
   }
   const out = await loader.parseAsync(buf, url.slice(0, url.lastIndexOf('/') + 1));

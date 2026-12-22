@@ -378,8 +378,8 @@ class Handler(BaseHTTPRequestHandler):
         rel = rel or importer.safe_rel(path.lstrip("/"))
         full = os.path.realpath(os.path.join(WEB, *(rel or "x").split("/")))
         if full.startswith(os.path.realpath(WEB) + os.sep) and os.path.isfile(full):
-            # CADの読み込み部品は、動くときに自分の一部を組み立てる。画面には許さず、切り離した作業場でだけ許す。
-            csp = WORKER_CSP if os.path.basename(full) == "convert-worker.js" else self.app.csp
+            # CADや圧縮画像の読み込み部品は、動くときに自分の一部を組み立てる。画面には許さず、切り離した作業場でだけ許す。
+            csp = WORKER_CSP if os.path.basename(full) in ("convert-worker.js", "basis-worker.js") else self.app.csp
             return self.send_file(full, {"Cache-Control": "no-cache", "Content-Security-Policy": csp})
         self.reply(404, {"error": "ありません。"})
 

@@ -51,8 +51,8 @@ h2, h3, p { margin: 0; }
 #rail ul { list-style: none; margin: 2px 0 0; padding: 0; }
 .place { display: flex; align-items: center; border-radius: 7px; }
 .place:hover { background: var(--paper); }
-.place > button:first-child { flex: 1; display: flex; justify-content: space-between; gap: 8px; border: 0; background: none; padding: 4px 8px; text-align: left; min-width: 0; }
-.place > button:first-child span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.place > .go { flex: 1; display: flex; justify-content: space-between; gap: 8px; border: 0; background: none; padding: 4px 8px; text-align: left; min-width: 0; }
+.place > .go span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .place .n { color: var(--soft); font-variant-numeric: tabular-nums; }
 .place.on { background: var(--tint); font-weight: 600; }
 .place .dots { border: 0; background: none; padding: 2px 7px; color: var(--soft); }

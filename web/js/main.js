@@ -50,7 +50,7 @@ export class App {
     $('narrow').addEventListener('click', () => { $('filters').hidden = !$('filters').hidden; this.drawFilters(); });
     $('add').addEventListener('click', () => this.importing.open());
     $('menu').addEventListener('click', () => { const on = document.body.classList.toggle('rail-open'); $('menu').setAttribute('aria-expanded', String(on)); });
-    $('rail').addEventListener('click', e => { if (e.target.closest('.place > button:first-child')) { document.body.classList.remove('rail-open'); $('menu').setAttribute('aria-expanded', 'false'); } });
+    $('rail').addEventListener('click', e => { if (e.target.closest('.place > .go')) { document.body.classList.remove('rail-open'); $('menu').setAttribute('aria-expanded', 'false'); } });
     addEventListener('keydown', e => this.key(e));
     addEventListener('pagehide', () => Thumbs.leave());
     watchDrops(this);
@@ -117,7 +117,7 @@ export class App {
   drawRail() {
     const live = this.data.items.filter(i => !i.trashed_at), q = this.query;
     const place = (key, label, n, menu) => h('li', { class: `place${q.place === key ? ' on' : ''}` },
-      h('button', { 'aria-current': q.place === key && 'true', onclick: () => this.go(key) }, h('span', {}, label), h('span', { class: 'n' }, n)), menu);
+      h('button', { class: 'go', 'aria-current': q.place === key && 'true', onclick: () => this.go(key) }, h('span', {}, label), h('span', { class: 'n' }, n)), menu);
     const dots = (label, run) => h('button', { class: 'dots', 'aria-label': label, title: label, onclick: run }, '…');
     fill($('rail'),
       h('section', {}, h('ul', {},

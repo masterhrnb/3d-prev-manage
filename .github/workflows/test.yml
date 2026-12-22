@@ -37,7 +37,7 @@ jobs:
         env: { KATACHI_NO_TOOLS: '1' }
       - name: BlenderとOpenSCADを入れる
         if: always() && inputs.apps
-        run: brew install --cask blender openscad
+        run: brew install --cask blender; brew install --cask openscad@snapshot
       - name: Macだけの機能
         timeout-minutes: 5
         if: always()

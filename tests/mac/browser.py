@@ -98,6 +98,12 @@ class Browser:
         os.makedirs(OUT, exist_ok=True)
         with open(os.path.join(OUT, "%s-%s.png" % (self.kind, name)), "wb") as f:
             f.write(base64.b64decode(self.call("GET", "/screenshot")))
+        if os.environ.get("PICTURES"):
+            # 見た目を記録からも確かめられるように、小さくして書き出す。
+            small = "/tmp/small.jpg"
+            subprocess.run(["/usr/bin/sips", "-Z", "1000", "-s", "format", "jpeg", "-s", "formatOptions", "55", f.name, "--out", small], stdout=subprocess.DEVNULL, timeout=60)
+            with open(small, "rb") as s:
+                print("PICTURE %s %s" % (os.path.basename(f.name), base64.b64encode(s.read()).decode()), flush=True)
 
     def close(self):
         try:
@@ -147,7 +153,14 @@ def main(kind):
         b.click(b.button("保存して閉じる", "document.querySelector('dialog')"))
 
     def thumbs():
-        b.until("document.querySelectorAll('#shelf img').length === 17", "見本画像", 120)
+        try:
+            b.until("document.querySelectorAll('#shelf img').length === 17", "見本画像", 90)
+        except AssertionError:
+            with urllib.request.urlopen(base + "api/state") as r:
+                items = json.loads(r.read().decode("utf-8"))["items"]
+            raise AssertionError("画像 %d件 / %s / 作業: %s / WebGL: %s" % (b.run("return document.querySelectorAll('#shelf img').length"),
+                sorted({i["stats"].get("failed", "結果なし") for i in items if not i["thumb"]}), b.run("return document.querySelector('#work').textContent"),
+                b.run("const c = document.createElement('canvas').getContext('webgl2'); return c ? c.getParameter(c.VERSION) : 'なし'")))
         b.until("document.querySelector('#work').hidden", "作業の終わり")
         b.shot("shelf")
         return b.run("return [...document.querySelectorAll('#shelf .blank')].map(x => x.textContent).join()")
@@ -159,7 +172,7 @@ def main(kind):
             card = b.run("return [...document.querySelectorAll('#shelf .card')].find(c => c.querySelector('.name').textContent === arguments[0]).querySelector('.open')", n)
             b.click(card[KEY])
             try:
-                b.until("document.querySelector('#detail .tools').children.length > 3 || /できません/.test(document.querySelector('#detail .wait').textContent)", n, 30)
+                b.until("document.querySelector('#detail .tools')?.children.length > 3 || /できません/.test(document.querySelector('#detail .wait')?.textContent)", n, 30)
                 note = b.run("return document.querySelector('#detail .wait').textContent")
                 if note:
                     wrong.append(n + ": " + note)

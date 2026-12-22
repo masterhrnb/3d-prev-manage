@@ -6,11 +6,16 @@ on:
     branches: [main]
     paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
+    inputs:
+      pictures: { type: boolean, description: 画面の写しを記録にも書き出す, default: false }
 permissions:
   contents: read
 concurrency:
   group: test
   cancel-in-progress: true
+
+env:
+  PICTURES: ${{ inputs.pictures && '1' || '' }}
 
 jobs:
   mac:
@@ -45,7 +50,7 @@ jobs:
         run: /usr/bin/python3 -W ignore -m tests.mac.browser chrome
       - name: 画面の写し
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: screens-${{ matrix.os }}
           path: tests/out/mac

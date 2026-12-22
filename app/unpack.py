@@ -240,12 +240,14 @@ def by_tool(path, info, password, job, label):
     """標準の機能で開けなかったものを、入っていれば別の展開ソフトで開く。取り出した中身は同じ検査を通す。"""
     from .importer import is_junk, keep, safe_rel
     if info is None:
-        links = False
-        r = Reader(path, job["kind"], password)
         try:
-            links = any(kind == LINK for _, kind, _, _ in r)
-        finally:
-            r.close()
+            r = Reader(path, job["kind"], password)
+            try:
+                links = any(kind == LINK for _, kind, _, _ in r)
+            finally:
+                r.close()
+        except Problem:
+            return None
     else:
         links = info.get("links")
     if links:

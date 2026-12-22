@@ -459,7 +459,8 @@ def rar(paths, password=None, need=True):
         if magic[:7] == b"Rar!\x1a\x07\x00":
             return _rar3(paths, password, need)
     except (IndexError, struct.error, EOFError):
-        raise Problem(BROKEN % "RAR")
+        # 名前にも鍵がかかっていると、違うパスワードではでたらめな長さが読めることがある。
+        raise Problem(*((BROKEN % "RAR",) if password is None else (WRONG_OR_BROKEN, "wrong")))
     if len(paths) > 1:
         raise Problem(BROKEN % "RAR")
     return None, None  # 自己展開型(先頭が別の中身)など。libarchiveの確認だけに任せる。

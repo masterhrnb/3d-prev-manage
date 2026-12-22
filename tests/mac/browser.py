@@ -323,7 +323,7 @@ def main(kind):
         server.stdout.readline(), server.stdout.readline()
         b = Browser(kind)
         b.go(base)
-        draws = b.run("return Boolean(document.createElement('canvas').getContext('webgl2'))")
+        draws = b.run("const g = document.createElement('canvas').getContext('webgl2'); return Boolean(g?.getShaderPrecisionFormat(g.VERTEX_SHADER, g.HIGH_FLOAT) && g.getParameter(g.VERSION))")
         print("3D表示:", draws, flush=True)
         step("import", import_all)
         step("thumbs", thumbs)

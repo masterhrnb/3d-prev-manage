@@ -99,7 +99,7 @@ export class Detail {
       stats.seen = item.stats.seen;
       await post('items/stats', { id: item.id, stats });
       const change = { stats };
-      if (!item.thumb) change.thumb = await saveThumb(stage, item);
+      if (!item.thumb) await saveThumb(stage, item).then(t => { change.thumb = t; }, () => {}); // 見本画像を作れなくても、3Dは見せる
       this.app.patch(item.id, change);
       this.item = this.app.byId(item.id);
       this.drawFacts();
@@ -122,7 +122,7 @@ export class Detail {
   }
 
   say(text, withThumb) {
-    const t = withThumb && this.item.thumb && h('img', { src: `/thumb/${this.item.id}?v=${this.item.thumb}`, alt: '' });
+    const t = withThumb && this.item.thumb > 0 && h('img', { src: `/thumb/${this.item.id}?v=${this.item.thumb}`, alt: '' });
     fill(this.wait, t, text && h('p', {}, text));
   }
 

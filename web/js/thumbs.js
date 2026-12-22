@@ -11,6 +11,8 @@ export class Thumbs {
     Object.assign(this, { onDone, onState, makeStage, paint, items: [], looks: false, queue: [], busy: false, paused: false, tried: new Set(), looked: new Set() });
   }
 
+  version = '';
+
   /** 前回、表示の途中で画面ごと止まったモデルがあれば、その番号を返す。 */
   static crashed() {
     const id = localStorage.getItem(TRYING);
@@ -23,7 +25,7 @@ export class Thumbs {
 
   sync(items) {
     this.items = items;
-    const want = items.filter(i => !i.trashed_at && (!i.thumb || i.stats.triangles > 0 && i.stats.shape === undefined) && !i.stats.failed && canPreview(i) && i.size <= LIMIT && !this.tried.has(i.id));
+    const want = items.filter(i => !i.trashed_at && (!i.thumb || i.stats.triangles > 0 && i.stats.shape === undefined) && (!i.stats.failed || i.stats.tried !== this.version) && canPreview(i) && i.size <= LIMIT && !this.tried.has(i.id));
     this.queue = want;
     this.run();
   }
@@ -52,7 +54,7 @@ export class Thumbs {
         } catch (e) {
           if (e?.no3d) { note = e.message; this.queue = []; break; } // モデルのせいではないので、失敗の印は付けない
           if (e?.late) { stage?.dispose(); stage = null; }
-          const stats = item.thumb ? { ...item.stats, shape: null } : { failed: String(e?.message ?? e).slice(0, 200) };
+          const stats = item.thumb ? { ...item.stats, shape: null } : { failed: String(e?.message ?? e).slice(0, 200), tried: this.version }; // 新しい版になったら、もう一度だけ試す
           await post('items/stats', { id: item.id, stats }).catch(() => {});
           this.onDone(item.id, { stats });
         }

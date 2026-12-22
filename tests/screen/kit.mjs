@@ -56,6 +56,7 @@ export function installDom(base) {
   w.HTMLDialogElement.prototype.showModal ??= function () { this.setAttribute('open', ''); };
   w.HTMLDialogElement.prototype.close ??= function () { this.removeAttribute('open'); this.dispatchEvent(new w.Event('close')); };
   w.HTMLElement.prototype.scrollTo ??= () => {};
+  w.HTMLCanvasElement.prototype.getContext = () => null; // 画像用の板はないので、描画の代わりの部品がそのまま画像にする
   return dom;
 }
 

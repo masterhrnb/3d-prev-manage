@@ -58,7 +58,7 @@ export class App {
     this.draw();
     const crashed = Thumbs.crashed();
     if (crashed && this.byId(crashed)) {
-      const stats = { failed: '前回、表示の途中で止まりました。' };
+      const stats = { failed: '前回、表示の途中で止まりました。', tried: this.data.version };
       await post('items/stats', { id: crashed, stats }).catch(() => {});
       this.patch(crashed, { stats });
     }
@@ -79,6 +79,7 @@ export class App {
   async reload() {
     this.data = await get('state');
     for (const id of this.picked) if (!this.byId(id)) this.picked.delete(id);
+    this.thumbs.version = this.data.version;
     this.thumbs.looks = this.thumbs.looks || Boolean(this.data.can_look) && !this.ready;
     if (this.ready) this.thumbs.sync(this.data.items);
     if (!this.detail.isOpen) this.draw();

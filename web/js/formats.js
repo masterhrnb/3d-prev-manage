@@ -2,7 +2,7 @@
 export const PREVIEW = ['glb', 'gltf', 'vrm', 'fbx', 'dae', 'usdz', 'usdc', 'usda', 'usd', '3mf', 'obj', '3ds', 'amf', 'ply', 'vox', 'stl', 'pcd', 'xyz'];
 export const STORE_ONLY = ['blend', 'max', 'c4d', 'ma', 'mb', 'ztl', 'skp', 'step', 'stp', 'iges', 'igs', '3dm', 'lwo', 'x', 'wrl', 'ifc', 'f3d', 'scad', 'spp'];
 const TEXTURES = ['png', 'jpg', 'jpeg', 'webp', 'tga', 'bmp', 'gif', 'tif', 'tiff', 'exr', 'hdr', 'dds', 'ktx', 'ktx2', 'psd'];
-const OTHERS = ['bin', 'mtl', 'txt', 'md', 'rtf', 'pdf', 'url', 'zip'];
+const OTHERS = ['bin', 'mtl', 'txt', 'md', 'rtf', 'pdf', 'url', 'zip', 'rar', '7z'];
 const SEND = new Set([...PREVIEW, ...STORE_ONLY, ...TEXTURES, ...OTHERS]);
 
 // 上がZ軸で作られることが多い形式。表示のときだけ起こす(ファイルは変えない)。
@@ -18,7 +18,8 @@ export const canPreview = item => PREVIEW.includes(item.ext);
 export const worthSending = path => {
   if (path.split('/').some(p => p.startsWith('.') || ['__MACOSX', 'node_modules'].includes(p))) return false;
   const ext = extOf(path);
-  return SEND.has(ext) || (ext === '' && /licen[sc]e|readme|credit/i.test(path));
+  // 分割された圧縮ファイルは開けないが、理由を伝えるために送る。
+  return SEND.has(ext) || /\.7z\.001$/i.test(path) || (ext === '' && /licen[sc]e|readme|credit/i.test(path));
 };
 
 export const bytes = n => {

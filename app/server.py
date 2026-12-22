@@ -101,7 +101,8 @@ class App:
         with self.lock:
             self.plans = {token: units}
         return {"plan": token, "path": path, "units": [
-            {"title": u["title"], "kind": u["kind"], "models": u["models"], "formats": u["formats"], "bytes": u["bytes"]} for u in units]}
+            {"title": u["title"], "kind": u["kind"], "models": u["models"], "formats": u["formats"], "bytes": u["bytes"],
+             "pack": importer.ext_of(u["root"]) if u["kind"] == "archive" else "", "problem": u.get("problem", "")} for u in units]}
 
     def commit(self, body):
         units = self.plans.get(body.get("plan"))

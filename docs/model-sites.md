@@ -5,7 +5,7 @@
 | サイト | アプリからの取得 | この版での扱い | 出典 |
 |---|---|---|---|
 | Poly Haven | 公式の仕組みがあり、ログインも鍵も不要。商用も可。アプリの名前を名乗り、素材がPoly Havenのものだと表示する | **対応。** アプリの中で検索とダウンロードができる | [説明](https://polyhaven.com/our-api)、[利用規約](https://github.com/Poly-Haven/Public-API/blob/master/ToS.md) |
-| Sketchfab | 公式の仕組みはあるが、使う人がSketchfabのアカウントでログインする必要がある | 未対応。ブラウザーで落としたZIPを取り込む。作者とライセンスは自動で読む | [条件](https://sketchfab.com/developers/download-api/guidelines)、[規約](https://sketchfab.com/developers/terms) |
+| Sketchfab | 公式の仕組みはあるが、使う人がSketchfabのアカウントでログインする必要がある | 未対応。ブラウザーで落としたZIPなどを取り込む。作者とライセンスは自動で読む | [条件](https://sketchfab.com/developers/download-api/guidelines)、[規約](https://sketchfab.com/developers/terms) |
 | Kenney | 案内ページに、アプリ用の仕組みの記載はない。素材はCC0で商用も可 | 未対応。ZIPを取り込む。ライセンスは自動で読む | [案内](https://kenney.nl/support) |
 | Thingiverse | 公式の資料までは確かめられていない | 未対応。ZIPを取り込む | — |
 

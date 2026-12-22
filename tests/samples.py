@@ -1,4 +1,5 @@
 """テスト用の小さなモデルを、形式ごとに一から作る。配布物は使っていない。"""
+import base64
 import io
 import json
 import os
@@ -241,3 +242,62 @@ def every_format():
         "vox": {"vox-box.vox": vox()}, "pcd": {"pcd-box.pcd": pcd()}, "xyz": {"xyz-box.xyz": xyz()},
         "usdz": {"usdz-box.usdz": usdz()}, "usda": {"usda-box.usda": usda()},
     }
+
+
+# 7zコマンドで作った小さな見本。中身はこのファイルの箱と同じ。鍵付きの2つは、読めないことの確認用。
+SEVENZIP = base64.b64decode(
+    "N3q8ryccAATMJuzP6wIAAAAAAAAjAAAAAAAAAGxJIxDgBfYCOl0ANxlLVYr+CfVXZ6ZDQslLL4fPePwMg0UN0c86vXCi3NCjsPXWE25ZXU6K+0TKTt7FWsPa4bqO+9HnrmVFXhD5g+3z"
+    "HR5jtcwlT4ZRXWwmeedw79yYPkHtppzhBgeskcW6EKe9OmERwYNINRES28MQUhrB5fxjdNeejkb+wnpTjmh9QTLJ6eUfk2d3pbvJtvESs5y/ioBkmHVlib5UleVy/e4y0/aP563ksFjP"
+    "aCn/FV+CDpxHK3AXY4/5PQEdsGLiq2wuBnSTQYbBlfzHnASGzC804lHsE2lwWYVlPuikrTarQ4s9mTICCtTri67N809NvVU8pZCUhr6Tpd71bpP6I8LAtF7ZRDwkQkeIXX9hzlTnnNdS"
+    "jrvQ1GKoQgX9CdiZgA+HcjeYFuusFbl3gqZgsIxjFSBfnWAAbWkF1zhJwGIAnBMLjKSCrt9ajjS0LxIxRffglZ36065idnIXoHL2pzf+YxH61uVRh7vZjAcP5RE+/JQJFE2VyioRE+7t"
+    "DpDvaYRim1lz81zfnasxOxdecpnl6ov84ELj2rvNm49Scn3/+oAs9sUkDPdbXRMAyVdPUQTjocR4ADFJ9NtNhtbbIhZ2o/ua76CCBL4kDMMkOtYzikdA0pNC+WOHBAbSa5BRiOE2eedl"
+    "7K2OMq9GfSn21Bb1OZAtN5KgD+uLFK4DQ+sLNPnOyTCQ06UF6T/XyxKtIMT7yi6eqyixo+PTJJfCIkDnI2jKyS0LNa103IGXFg4LxF487Euj8HEQAAAAgTMHrg/VREi5lyTT/rNwGIFA"
+    "HmiEGgcSwMxLoSt1HvnUZkakPcl0l4nUFyBoFsPhZmbCFyF36Ym72ZgzBcCWnGYpLumhXG7dMYy6rCHvpbwC6+lCC3bOcG2OEHwIU3iP5nyUkt1y+roHp+kN9mHziJCF5lZWsEhlRbpC"
+    "zJN2KWv2RFEjecqpTiM0nZkmucqKg+PubDVSF6xsj40WwdRbsEpbGUwXHGAXBoJCAQmAqQAHCwEAASMDAQEFXQAQAAAMgQ4KAY81Tf0AAA==")
+SEVENZIP_LOCKED = base64.b64decode(
+    "N3q8ryccAASmZwRdhgAAAAAAAAAgAAAAAAAAADExKuQNBN0tuScu1IocRWcETxNWLLR90Y/UHW/iufTcg6EEhgAAgTMHrg/QDrA8nzkQnJ+m1TPasi6wzdHPT0m0jv6M9WOe86HfVYmo"
+    "7VNOBJ0vAGZo9m0O3WBC/B9RBqaISiIHc69X/jb3tzseEvF2XZQuPRASDiHy4EI9h7IkEKLqQ5oOXl3YMBcGIAEJZgAHCwEAASMDAQEFXQAQAAAMagoBYZfSFgAA")
+SEVENZIP_LOCKED_NAMES = base64.b64decode(
+    "N3q8ryccAAQBE5f0kAAAAAAAAAA7AAAAAAAAAAvnDLzddvfycs6QHlWXOJxRPV9J5an6E0SKeFhZFnUa9zfe8kgm4A+3Bk8Md8t6CKT73mM8cxTgZ0Q8B6+m72RTHRJlzGDxInfbpf/F"
+    "nnnpW7JTXmYAQZBi74XeLf4DYNlwP6UwX72b9fdfnf51wl3POw1bjnYhWX9CEzGOOjKNWGyK/HYKI7NGKaDF9P3Sqe9ha94XBiABCXAABwsBAAIkBvEHARJTDxhINaLRWFj8iGbnXaZc"
+    "/wUjAwEBBV0AEAAAAQAMZmoKAQ1ZwXQAAA==")
+
+
+def rar5(entries, volume=False, locked_names=False):
+    """無圧縮のRAR5を組み立てる。entries は (名前, 中身) か (名前, ("link"|"same"|"locked", 相手や中身))。"""
+    def num(n):
+        out = b""
+        while True:
+            out += bytes([n & 0x7F | (0x80 if n > 0x7F else 0)])
+            n >>= 7
+            if not n:
+                return out
+
+    def block(kind, flags, body, extra=b"", data=None):
+        head = num(kind) + num(flags | (1 if extra else 0) | (2 if data is not None else 0))
+        head += (num(len(extra)) if extra else b"") + (num(len(data)) if data is not None else b"") + body + extra
+        head = num(len(head)) + head
+        return struct.pack("<I", zlib.crc32(head)) + head + (data or b"")
+
+    def record(kind, body):
+        body = num(kind) + body
+        return num(len(body)) + body
+
+    out = b"Rar!\x1a\x07\x01\x00"
+    if locked_names:
+        return out + block(4, 0, num(0) + num(0) + bytes([15]) + b"\0" * 16)
+    out += block(1, 0, num(1 if volume else 0))
+    for name, what in entries:
+        raw, extra, data = name.encode("utf-8"), b"", what
+        if isinstance(what, tuple):
+            how, other = what
+            if how == "locked":
+                data = other
+                extra = record(1, num(0) + num(0) + bytes([15]) + b"\0" * 32)
+            else:
+                data = b""
+                extra = record(5, num({"link": 1, "same": 4}[how]) + num(0) + num(len(other)) + other.encode())
+        # 属性(Unix)、検査値、圧縮なし
+        body = num(4) + num(len(data)) + num(0o100644) + struct.pack("<I", zlib.crc32(data)) + num(0) + num(1) + num(len(raw)) + raw
+        out += block(2, 0, body, extra, data)
+    return out + block(5, 0, num(1 if volume else 0))

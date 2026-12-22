@@ -1,5 +1,7 @@
 """扱うファイルの種類。画面側の web/js/formats.js と同じ内容にしておくこと。"""
 
+import re
+
 # 画面で回して見られる形式。並び順は、同じモデルが複数形式で入っているときの優先順。
 PREVIEW = [
     "glb", "gltf", "vrm", "fbx", "dae", "usdz", "usdc", "usda", "usd",
@@ -17,6 +19,7 @@ TEXTURES = {
     "exr", "hdr", "dds", "ktx", "ktx2", "psd",
 }
 SIDECARS = {"bin", "mtl"}
+ARCHIVES = {"zip", "rar", "7z"}
 DOCS = {"txt", "md", "rtf", "pdf", "url"}
 KEEP = set(MODELS) | TEXTURES | SIDECARS | DOCS
 
@@ -26,6 +29,14 @@ TEXTURE_DIRS = {"textures", "texture", "tex", "maps", "images", "materials", "so
 def ext_of(name):
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
     return base.rsplit(".", 1)[-1].lower() if "." in base else ""
+
+
+def is_split_part(name):
+    """分割された圧縮ファイルの、2つ目以降か(1つ目だけを一覧に出すため)。"""
+    m = re.search(r"\.part(\d+)\.rar$|\.(?:7z|zip)\.(\d{3})$", name, re.I)
+    if m:
+        return int(m.group(1) or m.group(2)) != 1
+    return bool(re.search(r"\.[rz]\d\d$", name, re.I))
 
 
 def stem_of(name):

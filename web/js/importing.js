@@ -68,7 +68,7 @@ export class Importing {
           this.app.data.mac && h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => pick('folder') }, 'フォルダを選ぶ'), h('button', { onclick: () => pick('file') }, 'ファイルを選ぶ')),
           h('div', { class: 'row' }, path, h('button', { onclick: () => look() }, '調べる'))),
         h('div', { class: 'way' }, h('h3', {}, 'ブラウザーから送る'),
-          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIPはそのままで大丈夫です。'),
+          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIP・RAR・7zはそのままで大丈夫です。'),
           h('div', { class: 'row' }, h('button', { onclick: () => files() }, 'ファイル'), h('button', { onclick: () => files('folder') }, 'フォルダ')))),
       h('div', { class: 'way' }, h('h3', {}, 'Poly Haven から探す'),
         h('p', { class: 'small soft' }, '商用でも使え、作者名の表示もいらない(CC0)モデルの配布サイトです。'),
@@ -82,25 +82,25 @@ export class Importing {
     this.busy('中を調べています…');
     let r;
     try { r = await post('import/plan', { path, mode }); } catch (e) { this.fail(e); return; }
-    const picks = r.units.map(() => true);
-    const go = h('button', { class: 'primary', disabled: !picks.length, onclick: () => this.commit(r.plan, picks.flatMap((on, i) => (on ? [i] : []))) }, '取り込む');
+    const picks = r.units.map(u => !u.problem);
+    const go = h('button', { class: 'primary', disabled: !picks.some(Boolean), onclick: () => this.commit(r.plan, picks.flatMap((on, i) => (on ? [i] : []))) }, '取り込む');
     const sum = h('span', { class: 'soft' });
     const recount = () => {
       const on = r.units.filter((_, i) => picks[i]);
       sum.textContent = `${on.length}件を選択(${bytes(on.reduce((a, u) => a + u.bytes, 0))})`;
       go.disabled = !on.length;
     };
-    const boxes = r.units.map((u, i) => h('input', { type: 'checkbox', checked: true, onchange: e => { picks[i] = e.target.checked; recount(); } }));
+    const boxes = r.units.map((u, i) => h('input', { type: 'checkbox', checked: picks[i], disabled: Boolean(u.problem), onchange: e => { picks[i] = e.target.checked; recount(); } }));
     recount();
-    const all = on => { boxes.forEach((b, i) => { b.checked = picks[i] = on; }); recount(); };
-    const kinds = { zip: 'ZIP', folder: 'フォルダ', file: 'ファイル' };
+    const all = on => { boxes.forEach((b, i) => { b.checked = picks[i] = on && !r.units[i].problem; }); recount(); };
+    const kinds = { folder: 'フォルダ', file: 'ファイル' };
     fill(this.content,
       h('h2', {}, r.units.length ? '取り込むものを選んでください' : '3Dモデルが見つかりませんでした'),
       h('p', { class: 'small soft' }, r.path),
       r.units.length > 0 && [
         h('div', { class: 'row' }, h('button', { onclick: () => all(true) }, 'すべて選ぶ'), h('button', { onclick: () => all(false) }, 'すべて外す'), sum),
-        h('ul', { class: 'list' }, r.units.map((u, i) => h('li', {}, h('label', {}, boxes[i], h('span', { class: 'grow' }, u.title),
-          h('span', { class: 'small soft' }, [kinds[u.kind], u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(), bytes(u.bytes)].filter(Boolean).join(' / '))))))],
+        h('ul', { class: 'list' }, r.units.map((u, i) => h('li', {}, h('label', {}, boxes[i], h('span', { class: 'grow' }, u.title, u.problem && h('span', { class: 'small soft' }, h('br'), u.problem)),
+          h('span', { class: 'small soft' }, [u.pack ? { zip: 'ZIP', rar: 'RAR' }[u.pack] ?? '7z' : kinds[u.kind], u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(), bytes(u.bytes)].filter(Boolean).join(' / '))))))],
       h('p', { class: 'small soft' }, '分け方が違うときは、選び直せます。 ',
         h('button', { class: 'link', onclick: () => this.plan(path, 'single') }, '全体を1つのまとまりにする'),
         h('button', { class: 'link', onclick: () => this.plan(path, 'collection') }, '中身を別々にする')),

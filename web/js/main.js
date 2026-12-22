@@ -210,7 +210,7 @@ export class App {
     el.hidden = this.shown.length > 0;
     if (!el.hidden) {
       if (!this.data.items.length) {
-        fill(el, h('h2', {}, '棚はまだ空です'), h('p', {}, 'ダウンロードしたモデルやZIPを、この画面へドラッグしてください。元のファイルはそのまま残ります。'),
+        fill(el, h('h2', {}, '棚はまだ空です'), h('p', {}, 'ダウンロードしたモデルやZIP・RAR・7zを、この画面へドラッグしてください。元のファイルはそのまま残ります。'),
           h('button', { class: 'primary', onclick: () => this.importing.open() }, '取り込む'));
       } else fill(el, h('p', {}, narrowed ? '条件に合うモデルがありません。' : 'ここには何もありません。'), narrowed && h('button', { onclick: () => this.reset() }, '条件を消す'));
     }

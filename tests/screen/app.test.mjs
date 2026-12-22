@@ -1,9 +1,10 @@
 // 画面の操作を、本物のサーバーにつないで最初から最後まで試す。
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { headlessRenderer, installDom, patchImages, startServer, until, writeSamples } from './kit.mjs';
+import { headlessRenderer, installDom, patchImages, root, startServer, until, writeSamples } from './kit.mjs';
 
 let server, app, $, w;
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
@@ -177,6 +178,27 @@ test('ブラウザーから送る', async () => {
   app.importing.send(got);
   await until(() => /1件を取り込みました/.test(document.querySelector('dialog')?.textContent ?? ''), '取り込み');
   assert.ok(app.data.items.some(i => i.name === 'new'));
+  app.importing.close();
+});
+
+test('開けない圧縮ファイルは、理由を見せて選べなくする', async () => {
+  const dir = path.join(server.tmp, 'archives');
+  execFileSync(process.env.PYTHON ?? 'python3', ['-c', `import sys; from tests import samples as S
+S.write(sys.argv[1], {"crate.7z": S.SEVENZIP, "locked.7z": S.SEVENZIP_LOCKED_NAMES, "box.rar": S.rar5([("rar箱.ply", S.ply(points=True) + b" ")])})`, dir], { cwd: root });
+  app.importing.open();
+  const box = document.querySelector('dialog');
+  box.querySelector('input[type=text]').value = dir;
+  click('調べる', box);
+  await until(() => box.querySelector('.list'), '一覧');
+  const rows = [...box.querySelectorAll('.list li')];
+  assert.deepEqual(rows.map(r => r.querySelector('input').disabled), [false, false, true]);
+  assert.match(text(rows[2]), /パスワード付きの7zは開けません/);
+  assert.match(text(rows[0]), /RAR \/ PLY/);
+  click('すべて選ぶ', box);
+  assert.match(text(box), /2件を選択/);
+  click('取り込む', box);
+  await until(() => /2件を取り込みました/.test(text(box)), '取り込み');
+  assert.ok(app.data.items.some(i => i.name === 'Wooden Crate') && app.data.items.some(i => i.name === 'rar箱'));
   app.importing.close();
 });
 

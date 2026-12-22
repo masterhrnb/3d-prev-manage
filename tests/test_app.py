@@ -16,8 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
-from app import importer, licenses, macos, polyhaven
-from app.formats import PREVIEW, STORE_ONLY
+from app import importer, licenses, macos, polyhaven, unpack
+from app.formats import PREVIEW, STORE_ONLY, is_split_part
 from app.importer import ImportProblem
 from app.library import Library
 from app.server import make_server
@@ -210,8 +210,8 @@ class TestImport(Base):
         self.assertEqual((lib.state()["items"], os.listdir(lib.work), os.listdir(lib.packages)), ([], [], []))
 
     def test_broken_and_unsupported(self):
-        root = self.put({"bad.zip": b"not a zip", "x.rar": b"Rar!", "note.docx": b"x", "empty/readme.txt": "x"})
-        for name in ("bad.zip", "x.rar", "note.docx", "nothing"):
+        root = self.put({"bad.zip": b"not a zip", "note.docx": b"x", "empty/readme.txt": "x"})
+        for name in ("bad.zip", "note.docx", "nothing"):
             with self.assertRaises(ImportProblem):
                 importer.plan(os.path.join(root, name))
         self.assertEqual(importer.plan(os.path.join(root, "empty")), [])
@@ -231,6 +231,110 @@ class TestImport(Base):
         self.assertEqual(macos.where_from("/x", run=run), ("https://example.com/models/chair", "https://cdn.example.com/f.zip"))
         bad = lambda *a, **k: SimpleNamespace(returncode=0, stdout=b"zz")
         self.assertEqual(macos.where_from("/x", run=bad), ("", ""))
+
+
+def has_libarchive():
+    try:
+        return bool(unpack.load())
+    except unpack.Problem:
+        return False
+
+
+@unittest.skipUnless(has_libarchive(), "libarchive がない環境")
+class TestRarAnd7z(Base):
+    def one(self, name, data):
+        """(ライブラリ, 結果) を返す。元のファイルが変わらないことも毎回確かめる。"""
+        root = self.put({name: data})
+        before = snapshot(self.src)
+        lib = self.lib()
+        try:
+            return lib, self.take(lib, os.path.join(root, name))[0]
+        finally:
+            self.assertEqual(snapshot(self.src), before)
+            self.assertEqual(os.listdir(lib.work), [])
+
+    def refused(self, name, data, word):
+        with self.assertRaises(ImportProblem) as e:
+            self.one(name, data)
+        self.assertIn(word, str(e.exception))
+
+    def test_7z(self):
+        lib, r = self.one("chair.7z", S.SEVENZIP)
+        i = lib.state()["items"][0]
+        self.assertEqual((i["name"], i["main"], i["license"], i["missing"], r["skipped"]), ("Wooden Crate", "椅子/椅子.obj", "cc-by-nc", [], 1))
+        with open(lib.file_path(i["package_id"], "椅子/椅子.obj"), "rb") as f:
+            self.assertEqual(f.read(), S.obj())
+
+    def test_rar(self):
+        lib, r = self.one("chair.RAR", S.rar5([("椅子/椅子.obj", S.obj()), ("椅子/box.mtl", S.mtl()), ("椅子/textures/check.png", S.png()), ("椅子/setup.exe", b"MZ")]))
+        i = lib.state()["items"][0]
+        self.assertEqual((i["name"], i["missing"], r["skipped"]), ("椅子", [], 1))
+
+    def test_cannot_escape(self):
+        lib, r = self.one("evil.rar", S.rar5([("../../evil.stl", S.stl()), ("/abs.stl", S.stl()), ("C:/win.stl", S.stl()), ("link.stl", ("link", "/etc/passwd")),
+                                              ("dir", ("link", "/tmp")), ("same.stl", ("same", "../../../x.stl")), ("ok.stl", S.stl())]))
+        found = [os.path.relpath(os.path.join(b, f), self.tmp) for b, _, fs in os.walk(self.tmp) for f in fs if f.endswith(".stl")]
+        self.assertTrue(all(f.startswith("lib/packages/") for f in found), found)
+        self.assertIn("ok", [i["name"] for i in lib.state()["items"]] + [s["name"] for s in r["same"]])
+        self.assertFalse([p for b, ds, fs in os.walk(lib.packages) for p in ds + fs if os.path.islink(os.path.join(b, p))])
+        self.assertFalse(os.path.exists("/abs.stl"))
+
+    def test_same_content_entry_is_copied(self):
+        lib, _ = self.one("a.rar", S.rar5([("a/box.obj", S.obj()), ("a/box.mtl", S.mtl("check.png")), ("a/check.png", S.png()), ("a/copy.png", ("same", "a/check.png"))]))
+        with open(lib.file_path(lib.state()["items"][0]["package_id"], "a/copy.png"), "rb") as f:
+            self.assertEqual(f.read(), S.png())
+
+    def test_password(self):
+        self.refused("a.7z", S.SEVENZIP_LOCKED, "パスワード")
+        self.refused("b.7z", S.SEVENZIP_LOCKED_NAMES, "パスワード")
+        self.refused("c.rar", S.rar5([("x.stl", ("locked", S.stl()))]), "パスワード")
+        self.refused("d.rar", S.rar5([], locked_names=True), "パスワード")
+
+    def test_split(self):
+        self.refused("a.part1.rar", S.rar5([("x.stl", S.stl())], volume=True), "分割")
+        self.refused("renamed.rar", S.rar5([("x.stl", S.stl())], volume=True), "分割")
+        self.refused("a.part2.rar", b"x", "分割")
+        self.refused("a.7z.001", S.SEVENZIP[:300], "分割")
+        names = {"a.part1.rar": False, "a.part01.rar": False, "a.part2.rar": True, "a.part10.rar": True, "a.part11.rar": True, "a.r00": True,
+                 "a.rar": False, "a.7z": False, "a.7z.001": False, "a.7z.002": True, "part2.rar": False}
+        self.assertEqual({n: is_split_part(n) for n in names}, names)
+
+    def test_broken(self):
+        good = S.rar5([("x.stl", S.stl())])
+        at = good.index(S.stl()) + 100
+        flipped = good[:at] + bytes([good[at] ^ 255]) + good[at + 1:]
+        for name, data in {"a.rar": b"Rar!", "b.rar": flipped, "c.rar": good[:200], "d.7z": S.SEVENZIP[:-40], "e.7z": S.SEVENZIP[:60] + b"\0" * 8 + S.SEVENZIP[68:], "f.7z": b""}.items():
+            self.refused(name, data, "中身を正しく読めません")
+
+    def test_too_big_or_too_many(self):
+        data = S.rar5([("a.stl", b"\0" * 3000000), ("b.stl", S.stl())])
+        with mock.patch.object(importer, "MAX_BYTES", 1000000):
+            self.refused("big.rar", data, "大きくなりすぎる")
+        with mock.patch.object(importer, "MAX_FILES", 1):
+            self.refused("many.rar", data, "多すぎます")
+
+    def test_nested(self):
+        inner = S.zipped({"deep/箱.stl": S.stl(), "x.7z": S.SEVENZIP})
+        lib, r = self.one("outer.rar", S.rar5([("source/model.zip", inner)]))
+        self.assertEqual({i["main"] for i in lib.state()["items"]}, {"source/model/deep/箱.stl", "source/model/x/椅子/椅子.obj"})
+        # 内側も合わせて上限を数える
+        with mock.patch.object(importer, "MAX_BYTES", len(inner) + 100):
+            self.refused("outer2.rar", S.rar5([("source/model.zip", inner)]), "8GB")
+
+    def test_folder_shows_what_cannot_be_opened(self):
+        root = self.put({"ok.rar": S.rar5([("ok.stl", S.stl())]), "memo.rar": S.rar5([("memo.txt", b"x")]), "locked.7z": S.SEVENZIP_LOCKED_NAMES,
+                         "big.part1.rar": S.rar5([], volume=True), "big.part2.rar": b"x", "bad.zip": b"x"}, "Downloads")
+        units = {u["title"]: u.get("problem", "") for u in importer.plan(root)}
+        self.assertEqual(set(units), {"ok", "locked.7z", "big.part1.rar", "bad.zip"})
+        self.assertEqual(units["ok"], "")
+        self.assertIn("パスワード", units["locked.7z"])
+
+    def test_stuck_or_crashed_helper(self):
+        root = self.put({"a.rar": S.rar5([("a.stl", S.stl())])})
+        for result in (importer.subprocess.TimeoutExpired("x", 1), None):
+            fake = mock.Mock(side_effect=result, return_value=SimpleNamespace(stdout=b"", returncode=-11))
+            with mock.patch.object(importer.subprocess, "run", fake), self.assertRaises(ImportProblem):
+                importer.plan(os.path.join(root, "a.rar"))
 
 
 class TestLibrary(Base):

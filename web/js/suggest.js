@@ -3,7 +3,7 @@ import { fold } from './query.js';
 import { NEAR, similar } from './shape.js';
 
 const WORDS = `椅子 chair,armchair,stool,seat/ソファ sofa,couch/机 table,desk/棚 shelf,bookshelf,rack,cabinet,drawer/ベッド bed/照明 lamp,light,lantern,chandelier,candle/扉 door,gate/窓 window/鏡 mirror/時計 clock,watch/
-家具 furniture,chair,armchair,stool,sofa,couch,table,desk,shelf,bookshelf,cabinet,drawer,bed/台所 kitchen,pan,pot,kettle,cup,mug,plate,bowl,spoon,fork/箱 box,crate,chest,container/樽 barrel/瓶 bottle,jar,vase/花瓶 vase/本 book/
+家具 furniture,chair,armchair,stool,sofa,couch,table,desk,shelf,bookshelf,cabinet,drawer,bed/食器 tableware,utensil,cup,mug,plate,bowl,glassware/台所 kitchen,pan,pot,kettle,cup,mug,plate,bowl,spoon,fork/箱 box,crate,chest,container/樽 barrel/瓶 bottle,jar,vase/花瓶 vase/本 book/
 人 human,adult,child,man,woman,person,people,male,female,girl,boy/キャラクター character,hero,avatar,vrm,npc/顔 face,head,portrait,bust/手 hand/ロボット robot,mech,android,droid/怪物 monster,zombie,demon,dragon,creature,alien/骨 skeleton,skull,bone/
 動物 animal,dog,cat,horse,cow,bird,fish,lion,tiger,bear,wolf,fox,rabbit,deer,elephant,pig,sheep,frog,snake,turtle,shark,whale,dolphin,monkey/犬 dog,puppy/猫 cat,kitten/鳥 bird,owl,eagle,duck,chicken,parrot/魚 fish,shark/馬 horse/竜 dragon/虫 insect,bug,spider,beetle,butterfly,bee/恐竜 dinosaur,trex,raptor/
 木 tree,oak,pine,palm/植物 plant,tree,flower,grass,bush,leaf,cactus,fern/花 flower,rose,tulip/岩 rock,stone,boulder,cliff/地形 terrain,landscape,mountain,island/食べ物 food,fruit,apple,banana,bread,cake,pizza,burger,cheese,meat,vegetable/果物 fruit,apple,banana,orange/

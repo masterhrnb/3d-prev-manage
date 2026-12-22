@@ -49,7 +49,7 @@ export async function openCompare(app, items) {
         for (const o of stages) if (o !== s && o.model) o.look(view);
         moving = false;
       });
-      const row = (k, v) => v && [h('dt', {}, k), h('dd', {}, v)];
+      const row = (k, v) => Boolean(v) && [h('dt', {}, k), h('dd', {}, v)];
       fill(c.facts, row('形式', c.item.ext.toUpperCase()), row('サイズ', bytes(c.item.size)), row('面', stats.triangles && count(stats.triangles)), row('画像', stats.textures && String(stats.textures)),
         row('縦横奥行き', stats.size.map(x => x.toLocaleString('ja-JP', { maximumSignificantDigits: 3 })).join(' × ')), row('ライセンス', app.data.licenses.find(x => x.id === c.item.license)?.label));
     } catch (e) { fill(c.wait, h('p', {}, `表示できませんでした。${e?.message ?? e}`)); }

@@ -121,8 +121,10 @@ def main(kind):
     def step(name, run):
         try:
             results.append((name, "ok", run() or ""))
+            print("ok", name, flush=True)
         except Exception as e:  # 1つだめでも、残りを続けて調べる
             results.append((name, "NG", "%s: %s" % (type(e).__name__, str(e)[:400])))
+            print(*results[-1], flush=True)
             try:
                 b.shot("NG-" + name)
             except Exception:
@@ -204,7 +206,7 @@ def main(kind):
             b.close()
         server.kill()
         shutil.rmtree(tmp, True)
-    print("%s %s" % (kind, b.version))
+    print("%s %s" % (kind, b.version), flush=True)
     for r in results:
         print(*r)
     print("画面のエラー:", bad)

@@ -50,7 +50,7 @@ class TestMac(unittest.TestCase):
         path = os.path.join(self.tmp, "椅子.stl")
         S.write(self.tmp, {"椅子.stl": S.stl()})
         data = plistlib.dumps(["https://cdn.example.com/chair.stl?token=1", "https://example.com/chair"], fmt=plistlib.FMT_BINARY)
-        subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", data.hex(), path], check=True)
+        subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", data.hex(), path], check=True, timeout=60)
         self.assertEqual(macos.where_from(path), ("https://example.com/chair", "https://cdn.example.com/chair.stl"))
         lib = Library(os.path.join(self.tmp, "lib"))
         self.addCleanup(lib.close)
@@ -70,7 +70,7 @@ class TestMac(unittest.TestCase):
         with open(os.path.join(HERE, "app", "macos.py"), encoding="utf-8") as f:
             text = re.search(r"script = '(.+?)' % what", f.read()).group(1)
         for what in ("choose folder", "choose file"):
-            r = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(self.tmp, "x.scpt"), "-e", text % what], capture_output=True)
+            r = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(self.tmp, "x.scpt"), "-e", text % what], capture_output=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_start_command(self):
@@ -84,10 +84,10 @@ class TestMac(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("CI"), "本番のライブラリを使うので、試験用のMacでだけ")
     def test_app_bundle(self):
-        subprocess.run([os.path.join(HERE, "scripts", "make-app.sh")], check=True)
+        subprocess.run([os.path.join(HERE, "scripts", "make-app.sh")], check=True, timeout=60)
         app = os.path.join(HERE, "カタチ棚.app")
-        subprocess.run(["/usr/bin/plutil", "-lint", os.path.join(app, "Contents", "Info.plist")], check=True)
-        subprocess.run(["/usr/bin/open", app], check=True)
+        subprocess.run(["/usr/bin/plutil", "-lint", os.path.join(app, "Contents", "Info.plist")], check=True, timeout=60)
+        subprocess.run(["/usr/bin/open", app], check=True, timeout=60)
         self.assertEqual(wait_for(47830)["items"], [])
         quit_app(47830)
 

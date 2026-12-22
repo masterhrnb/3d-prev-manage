@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -26,17 +26,21 @@ jobs:
       - name: 環境
         run: sw_vers; /usr/bin/python3 --version; /usr/bin/bsdtar --version
       - name: 本体のテスト(Mac標準のPython)
+        timeout-minutes: 5
         run: /usr/bin/python3 -W ignore -m unittest discover -s tests -t .
         env: { KATACHI_NO_TOOLS: '1' }
       - name: Macだけの機能
+        timeout-minutes: 5
         if: always()
         run: /usr/bin/python3 -W ignore -m tests.mac.system
       - name: Safari
+        timeout-minutes: 5
         if: always()
         run: |
           sudo safaridriver --enable
           /usr/bin/python3 -W ignore -m tests.mac.browser safari
       - name: Chrome
+        timeout-minutes: 5
         if: always()
         run: /usr/bin/python3 -W ignore -m tests.mac.browser chrome
       - name: 画面の写し

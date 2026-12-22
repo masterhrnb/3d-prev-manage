@@ -188,14 +188,16 @@ def main(kind):
                 raise AssertionError("モデルのせいになっています")
             return "3D表示のない環境での案内"
         try:
-            b.until("document.querySelectorAll('#shelf img').length === arguments[0]", "見本画像", 120, count)
+            b.until("document.querySelectorAll('#shelf img').length === arguments[0] || (document.querySelectorAll('#shelf .blank').length && document.querySelector('#work').hidden)", "見本画像", 120, count)
+            if b.run("return document.querySelectorAll('#shelf img').length") != count:
+                raise AssertionError
         except AssertionError:
             raise AssertionError("画像 %d件 / %s / 作業: %s" % (b.run("return document.querySelectorAll('#shelf img').length"),
                 sorted({"%s: %s" % (i["name"], i["stats"].get("failed", "結果なし")) for i in state() if not i["thumb"]}), b.run("return document.querySelector('#work').textContent")))
         b.until("document.querySelector('#work').hidden", "作業の終わり", 240)
         b.shot("shelf-%d" % count)
 
-    def details(only=None, shots=("glb-box", "ply-points", "gltf-box")):
+    def details(only=None, shots=("glb-box", "ply-points", "gltf")):
         names = [n for n in b.run("return [...document.querySelectorAll('#shelf .name')].map(x => x.textContent)") if only is None or n in only]
         wrong = []
         for n in names:
@@ -255,7 +257,7 @@ def main(kind):
         ids = {i["name"]: i["id"] for i in state()}
         ids["coffeemat"] = ids[shown["coffeemat"]]
         out = []
-        for name, kind in (("coffeemat", "glb"), ("coffeemat", "usdz"), ("step-box", "stl"), ("gltf-box", "obj"), ("gltf-box", "ply"), ("blend-box", "usdz")):
+        for name, kind in (("coffeemat", "glb"), ("coffeemat", "usdz"), ("step-box", "stl"), ("gltf", "obj"), ("gltf", "ply"), ("blend-box", "usdz")):
             r = b.wait("""const { convertModel } = await import('/js/output.js'), THREE = await import('three');
                 const item = (await (await fetch('/api/state')).json()).items.find(i => i.id === args[0]), renderer = new THREE.WebGLRenderer();
                 try { const r = await convertModel(item, { kind: args[1], ratio: 0.5 }, renderer); return [r.triangles, r.data.byteLength ?? r.data.length]; } finally { renderer.dispose(); }""", ids[name], kind)
@@ -265,7 +267,7 @@ def main(kind):
         return " / ".join(out)
 
     def compare():
-        for n in ("gltf-box", "step-box"):
+        for n in ("gltf", "step-box"):
             # 後ろのほうのカードは、近くまで送ると出てくる
             b.until("[...document.querySelectorAll('#shelf .card .name')].some(x => x.textContent === arguments[0]) || (document.querySelector('#shelf').parentElement.scrollTo(0, 1e6), false)", n, 20, n)
             b.click(b.run("return [...document.querySelectorAll('#shelf .card')].find(c => c.querySelector('.name').textContent === arguments[0]).querySelector('.pick')", n)[KEY])
@@ -325,6 +327,10 @@ def main(kind):
         b.go(base)
         draws = b.run("const g = document.createElement('canvas').getContext('webgl2'); return Boolean(g?.getShaderPrecisionFormat(g.VERTEX_SHADER, g.HIGH_FLOAT) && g.getParameter(g.VERSION))")
         print("3D表示:", draws, flush=True)
+        print("画像作り:", b.wait("""const out = {}, c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(8, 8, 9, 9);
+            for (const k of ['image/webp', 'image/png', 'image/jpeg']) { out[k] = await new Promise(r => c.toBlob(b => r(b && b.type + ' ' + b.size), k)); out['url ' + k] = c.toDataURL(k).slice(0, 30); }
+            out.pixel = [...g.getImageData(10, 10, 1, 1).data].join();
+            const { png } = await import('/js/picture.js'), own = await png(g.getImageData(0, 0, 64, 64)), i = new Image(); i.src = URL.createObjectURL(own); await i.decode(); out.own = own.size + ' ' + i.naturalWidth; return out;"""), flush=True)
         step("import", import_all)
         step("thumbs", thumbs)
         if draws:

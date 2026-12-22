@@ -55,14 +55,14 @@
 
 ### 対応する形式
 
-- **回して見られる(58種類)**
+- **回して見られる(拡張子で59種類)**
   - よく配られている形: GLB、glTF、VRM、FBX、OBJ、STL、PLY、DAE、ZAE、KMZ、3MF、3DS、AMF、USD系(USDZ・USDC・USDA)、BLEND
   - 設計図・建物: STEP、IGES、3DM、BREP、FCStd、IFC、DXF
   - キャラクター・ゲーム: PMX、PMD、X、MD2、MD3、MD5、SMD、IQM、MS3D、B3D、VOX、BVH(動きだけ)
   - そのほか: LWO、LXO、WRL、X3D、AC、COB、ASE、OFF、Q3O、SIB、VTK、VTP、PCD、XYZ、G-code
   - 写真から作った粒の立体: SPLAT、SPZ、KSPLAT、PLY
 - **中に入っている見本画像を出す:** MAX、C4D、SKP、F3D、SLDPRT、ZTL など。作ったソフトだけが読める形式なので、回して見ることはできません
-- **無料のソフトが入っていれば表示:** SCAD(OpenSCAD)。BLENDはそのまま見られますが、Blenderが入っていれば、特殊な加工まで正確に表示するボタンが出ます
+- **無料のソフトが入っていれば表示:** SCAD(OpenSCAD)。BLENDはそのまま見られますが、Blenderが入っていれば、特殊な加工まで正確に表示するボタンが出ます。入れるときは `brew install --cask blender` と `brew install --cask openscad@snapshot` です
 
 同じ名前で形式だけ違うファイル(`chair.glb` と `chair.fbx` など)は、1件にまとまります。
 
@@ -94,7 +94,24 @@
 
 別のMacへ全部を移すときは、アプリを終了してからフォルダごとコピーします。大事なものは Time Machine などで控えてください。
 
-@@CHECKED@@
+## 確かめたこと
+
+GitHubの試験用のMac(macOS 15、Apple製チップとIntel)と、Linuxで確かめました。
+
+| 項目 | 結果 |
+|---|---|
+| Macでの起動(`start.command` とカタチ棚.app)、容量を増やさない複製、ダウンロード元の読み取り | Macで確認 |
+| 取り込み・整理・ごみ箱・検索・控え | Mac標準のPython 3.9と、Linuxの3.13で確認 |
+| 元のファイルが変わらないこと | 中身と更新日時まで比べて確認 |
+| 画面の操作(取り込み、見本画像、表示、比較、書き出し、パスワード、狭い画面) | 本物のSafariとChromeで確認 |
+| 39種類の見本と、圧縮されたglTF(Draco・meshopt・KTX2)の公開モデル | 本物のSafariとChromeで表示 |
+| そのほかの形式 | 公開されている見本で、画面のない描画環境で確認。MD5やSIBのように、出回っている数の少ない形式は1つか2つでしか試していない |
+| RAR・7z・ZIP・LZH・TAR・unitypackage、分割、パスワード | Mac標準の部品(libarchive 3.7.4)で確認。壊れたもの、足りない部分、外へ出ようとする名前も |
+| 別の形式で書き出したものを、もう一度読み込む | 5つの形式とも同じ形になることを確認 |
+| Macの画像認識、BlenderとOpenSCADとの連携 | Macで確認 |
+| **Finderの選択画面、`Finderで表示`、フォルダの許可の画面** | **自分のMacで開いたときに、初めて分かる部分** |
+| **Poly Haven からの本物のダウンロード** | **まだ。使うと規約に同意したことになるため、偽のサーバーでだけ確認** |
+
 ## テスト
 
 ```

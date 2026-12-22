@@ -4,6 +4,7 @@ import { OrbitControls } from '../vendor/three/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/three/jsm/environments/RoomEnvironment.js';
 import { disposeModel, loadModel, measure } from './loaders.js';
 import { Z_UP } from './formats.js';
+import { encode } from './picture.js';
 import { fingerprint } from './shape.js';
 
 const VIEWS = {
@@ -12,11 +13,6 @@ const VIEWS = {
 
 // [まわりの明るさ, 太陽の強さ, 太陽の色, 太陽の位置]
 const LIGHTS = { normal: [0.45, 1.5, 0xffffff, [-1.4, 5, 2.2]], soft: [0.95, 0, 0xffffff, [0, 5, 0]], hard: [0.12, 3.2, 0xffffff, [-3, 4, 2]], evening: [0.25, 2.6, 0xffb070, [-5, 1.6, 1.5]] };
-
-const encode = async canvas => {
-  for (const kind of ['image/webp', 'image/png']) { const blob = await new Promise(r => canvas.toBlob(r, kind, 0.88)); if (blob) return blob; }
-  return null;
-};
 
 export class Stage {
   /** makeRenderer は、画面のないテストで差し替えるためにある。 */
@@ -186,7 +182,7 @@ export class Stage {
     // 見本画像は棚の板に立って見えるよう、下の余白をなくす。
     this.camera.setViewOffset(size, size, 0, -Math.max(0, this.floorGap() * size - 2), size, size);
     this.draw();
-    const flat = this.copy(size), blob = flat ? encode(flat) : new Promise(r => this.renderer.domElement.toBlob(r, 'image/webp', 0.88));
+    const flat = this.copy(size), blob = flat ? encode(flat.canvas, flat.image) : new Promise(r => this.renderer.domElement.toBlob(r, 'image/webp', 0.88));
     this.camera.clearViewOffset();
     this.grid.visible = grid;
     this.resize(width / ratio, height / ratio, ratio);
@@ -212,7 +208,7 @@ export class Stage {
       out[d + 3] = a;
     }
     g.putImageData(image, 0, 0);
-    return flat;
+    return { canvas: flat, image };
   }
 
   /** 画面の下の端からモデルまでの空き(高さを1としたとき)。 */

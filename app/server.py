@@ -423,10 +423,10 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "look"]:
             data = self.rfile.read(self.length(MAX_THUMB))
             with tempfile.TemporaryDirectory() as tmp:
-                name = os.path.join(tmp, "look.jpg")
+                name = os.path.join(tmp, "look.png" if data[:4] == b"\x89PNG" else "look.jpg")
                 with open(name, "wb") as f:
                     f.write(data)
-                return self.reply(200, {"labels": macos.look(name) if data[:3] == b"\xff\xd8\xff" else None})
+                return self.reply(200, {"labels": macos.look(name) if data[:3] == b"\xff\xd8\xff" or data[:4] == b"\x89PNG" else None})
         self.close_connection = True
         self.reply(404, {"error": "ありません。"})
 

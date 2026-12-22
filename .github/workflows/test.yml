@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       apps: { type: boolean, description: 試験用のMacに無料のBlenderとOpenSCADを入れて、連携も確かめる, default: false }
+      browser: { type: string, description: 'safari か chrome だけを試す(空なら全部)', default: '' }
       pictures: { type: boolean, description: 画面の写しを記録にも書き出す, default: false }
 permissions:
   contents: read
@@ -20,7 +21,7 @@ env:
 
 jobs:
   core:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !inputs.browser
     strategy:
       fail-fast: false
       matrix:
@@ -48,8 +49,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
-        browser: [safari, chrome]
+        os: ${{ fromJSON(inputs.browser && '["macos-15"]' || '["macos-15", "macos-15-intel"]') }}
+        browser: ${{ fromJSON(inputs.browser && format('["{0}"]', inputs.browser) || '["safari", "chrome"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -69,7 +70,7 @@ jobs:
           retention-days: 7
 
   screen:
-    if: github.event.repository.private == false
+    if: github.event.repository.private == false && !inputs.browser
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

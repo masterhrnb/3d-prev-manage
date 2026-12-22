@@ -163,3 +163,12 @@ test('面を減らして軽くする', async () => {
   assert.ok(Math.abs(mesh.geometry.boundingSphere.radius - 1) < 0.05);
   assert.ok(mesh.geometry.attributes.uv && mesh.geometry.attributes.normal);
 });
+
+test('ブラウザーの画像作りに頼らず、PNGを組み立てる', async () => {
+  const { encode, png } = await import('../../web/js/picture.js');
+  const image = { width: 5, height: 3, data: Uint8ClampedArray.from({ length: 60 }, (_, i) => i * 37 % 256) };
+  const back = PNG.sync.read(Buffer.from(await (await png(image)).arrayBuffer()));
+  assert.deepEqual([back.width, back.height, [...back.data]], [5, 3, [...image.data]]);
+  const blob = await encode({ toBlob: done => done(null) }, image);
+  assert.equal(blob.type, 'image/png');
+});

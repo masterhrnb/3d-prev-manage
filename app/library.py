@@ -16,9 +16,9 @@ import time
 import uuid
 import zipfile
 
-from . import convert, importer, licenses, pictures
+from . import convert, importer, licenses, old_name, pictures
 from .formats import PREVIEW
-from .importer import ImportProblem
+from .importer import BUNDLE, ImportProblem
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packages(
@@ -52,7 +52,6 @@ INSERT INTO shelves_new(id, name) SELECT id, name FROM shelves;
 DROP TABLE shelves;
 ALTER TABLE shelves_new RENAME TO shelves;
 """
-BUNDLE = "katachi-dana.json"  # 持ち出したファイルの中の、情報の名前
 TEXT_FIELDS = {"name": 300, "note": 20000, "source_url": 2000, "author": 300, "license": 40, "license_detail": 300}
 
 
@@ -110,7 +109,7 @@ class Library:
             fcntl.flock(self._lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             self._lock_file.close()
-            raise RuntimeError("このライブラリは、もう開いているカタチ棚が使っています。先にそちらを終了してください。")
+            raise RuntimeError("このライブラリは、もう開いているフィギュアボックスが使っています。先にそちらを終了してください。")
         except OSError:
             pass  # 錠を使えない場所(一部の共有フォルダ)では、下の札だけで見分ける
         self.me = {"mac": socket.gethostname(), "id": new_id()}
@@ -460,7 +459,7 @@ class Library:
             os.remove(p)
 
     def pack(self, ids, out):
-        """選んだモデルを、タグや棚などの情報ごと1つのZIPにまとめる。別のMacのカタチ棚で取り込める。"""
+        """選んだモデルを、タグや棚などの情報ごと1つのZIPにまとめる。別のMacのフィギュアボックスで取り込める。"""
         with self.lock:
             st, paths = self.state(), self.shelf_paths()
             items = [i for i in st["items"] if i["id"] in set(ids)]
@@ -474,7 +473,7 @@ class Library:
                 one["thumb"] = i["id"] if i["thumb"] else ""
                 groups.setdefault(i["package_id"], {"title": i["package_title"], "items": []})["items"].append(one)
         with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-            z.writestr(BUNDLE, json.dumps({"app": "katachi-dana", "format": 1, "packages": groups}, ensure_ascii=False))
+            z.writestr(BUNDLE, json.dumps({"app": "figure-box", "format": 1, "packages": groups}, ensure_ascii=False))
             for pid, g in groups.items():
                 base = os.path.join(self.packages, pid)
                 for rel in importer.walk(base):
@@ -527,7 +526,8 @@ class Library:
         try:
             importer.extract_zip(path, work, False, {"files": 0, "bytes": 0}, everything=True)
             try:
-                with open(os.path.join(work, BUNDLE), encoding="utf-8") as f:
+                name = BUNDLE if os.path.isfile(os.path.join(work, BUNDLE)) else old_name.BUNDLE
+                with open(os.path.join(work, name), encoding="utf-8") as f:
                     groups = json.load(f)["packages"]
                 thumbs = {n: os.path.join(work, "thumbs", n) for n in os.listdir(os.path.join(work, "thumbs"))} if os.path.isdir(os.path.join(work, "thumbs")) else {}
                 pairs = [(os.path.join(work, "packages", pid), g) for pid, g in groups.items() if re.match(r"^[0-9a-f]{16}$", pid)]

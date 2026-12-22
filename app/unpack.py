@@ -221,7 +221,7 @@ def ready(parts, kind, scheme, password, scratch):
 
 def tools():
     """このMacに入っている、別の展開ソフト。勝手には入れない。[(場所, 種類)]"""
-    if os.environ.get("KATACHI_NO_TOOLS"):
+    if os.environ.get("FIGURE_BOX_NO_TOOLS"):
         return []
     places = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
     found = []

@@ -14,7 +14,7 @@ import time
 import unittest
 import urllib.request
 
-from app import convert, importer, macos, unlock, unpack
+from app import convert, importer, macos, old_name, unlock, unpack
 from app.library import Library
 from tests import samples as S
 
@@ -33,7 +33,7 @@ def wait_for(port, limit=30):
 
 
 def quit_app(port):
-    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/quit" % port, b"{}", {"X-Katachi": "1"}), timeout=5).read()
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/quit" % port, b"{}", {"X-Figure-Box": "1"}), timeout=5).read()
 
 
 class TestMac(unittest.TestCase):
@@ -108,11 +108,19 @@ class TestMac(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("CI"), "本番のライブラリを使うので、試験用のMacでだけ")
     def test_app_bundle(self):
+        old = os.path.expanduser(old_name.LIBRARY)
+        lib = Library(old)  # 前の名前の保存先が、中身ごと引き継がれること
+        S.write(self.tmp, {"box.stl": S.stl()})
+        lib.add_unit(importer.plan(os.path.join(self.tmp, "box.stl"))[0])
+        lib.close()
         subprocess.run([os.path.join(HERE, "scripts", "make-app.sh")], check=True, timeout=60)
-        app = os.path.join(HERE, "カタチ棚.app")
+        app = os.path.join(HERE, "フィギュアボックス.app")
         subprocess.run(["/usr/bin/plutil", "-lint", os.path.join(app, "Contents", "Info.plist")], check=True, timeout=60)
         subprocess.run(["/usr/bin/open", app], check=True, timeout=60)
-        self.assertEqual(wait_for(47830)["items"], [])
+        state = wait_for(47830)
+        self.assertEqual([i["name"] for i in state["items"]], ["box"])
+        self.assertEqual(state["library"], os.path.realpath(os.path.expanduser("~/FigureBoxLibrary")))
+        self.assertFalse(os.path.exists(old))
         quit_app(47830)
 
 

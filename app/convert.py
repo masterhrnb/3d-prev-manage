@@ -22,7 +22,7 @@ bpy.ops.export_scene.gltf(filepath=sys.argv[sys.argv.index("--") + 1], export_fo
 
 
 def tool(name):
-    if os.environ.get("KATACHI_NO_TOOLS"):
+    if os.environ.get("FIGURE_BOX_NO_TOOLS"):
         return None
     for p in SPOTS[name]:
         p = os.path.expanduser(p)

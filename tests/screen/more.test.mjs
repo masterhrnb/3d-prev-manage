@@ -8,7 +8,7 @@ import { drawn, headlessRenderer, installDom, patchImages, pixels, startServer, 
 
 let server, THREE, stage, items;
 const out = path.join(import.meta.dirname, '../out');
-const api = async (p, body) => (await fetch('/api/' + p, body && { method: 'POST', body: JSON.stringify(body), headers: { 'X-Katachi': '1' } })).json();
+const api = async (p, body) => (await fetch('/api/' + p, body && { method: 'POST', body: JSON.stringify(body), headers: { 'X-Figure-Box': '1' } })).json();
 const add = async file => { const plan = await api('import/plan', { path: file }); return api('import/commit', { plan: plan.plan, pick: plan.units.map((_, i) => i) }); };
 const item = name => items.find(i => i.name === name);
 

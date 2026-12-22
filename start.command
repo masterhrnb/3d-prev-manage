@@ -1,5 +1,5 @@
 #!/bin/bash
-# カタチ棚を起動する。Finderでダブルクリックしても、ターミナルから ./start.command でも動く。
+# フィギュアボックスを起動する。Finderでダブルクリックしても、ターミナルから ./start.command でも動く。
 cd "$(dirname "$0")" || exit 1
 
 find_python() {

@@ -17,9 +17,9 @@ import urllib.request
 from . import __version__
 from .importer import ImportProblem, safe_rel
 
-API = os.environ.get("KATACHI_POLYHAVEN_API", "https://api.polyhaven.com")
+API = os.environ.get("FIGURE_BOX_POLYHAVEN_API", "https://api.polyhaven.com")
 SITE = "https://polyhaven.com/a/"
-AGENT = "KatachiDana/%s (https://github.com/masterhrnb/3d-prev-manage; personal 3D model shelf)" % __version__
+AGENT = "FigureBox/%s (https://github.com/masterhrnb/3d-prev-manage; personal 3D model shelf)" % __version__
 MAX_BYTES = 2 * 1024 ** 3
 _cache = {}
 

@@ -15,11 +15,11 @@ const NO_3D = 'このブラウザーでは3Dの表示(WebGL: Web Graphics Librar
 export class App {
   constructor({ makeStage } = {}) {
     this.query = structuredClone(EMPTY);
-    this.sort = localStorage.getItem('katachi-sort') ?? 'new';
-    this.zoom = Number(localStorage.getItem('katachi-zoom')) || 180;
+    this.sort = localStorage.getItem('figure-box-sort') ?? 'new';
+    this.zoom = Number(localStorage.getItem('figure-box-zoom')) || 180;
     this.picked = new Set();
     this.limit = PAGE;
-    this.folded = new Set(JSON.parse(localStorage.getItem('katachi-folded') ?? '[]'));
+    this.folded = new Set(JSON.parse(localStorage.getItem('figure-box-folded') ?? '[]'));
     this.makeStage = (Stage, canvas, options) => {
       try { return makeStage ? makeStage(Stage, canvas, options) : new Stage(canvas, options); } catch (e) { console.error(e); throw Object.assign(new Error(NO_3D), { no3d: true }); }
     };
@@ -45,7 +45,7 @@ export class App {
     let wait;
     $('text').addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => this.search({ text: $('text').value }), 120); });
     $('scope').addEventListener('change', e => this.search({ scope: e.target.value }));
-    $('sort').addEventListener('change', e => { this.sort = e.target.value; localStorage.setItem('katachi-sort', this.sort); this.drawShelf(); });
+    $('sort').addEventListener('change', e => { this.sort = e.target.value; localStorage.setItem('figure-box-sort', this.sort); this.drawShelf(); });
     $('zoom').addEventListener('input', e => this.setZoom(Number(e.target.value)));
     $('narrow').addEventListener('click', () => { $('filters').hidden = !$('filters').hidden; this.drawFilters(); });
     $('add').addEventListener('click', () => this.importing.open());
@@ -69,7 +69,7 @@ export class App {
 
   setZoom(n) {
     this.zoom = n;
-    localStorage.setItem('katachi-zoom', n);
+    localStorage.setItem('figure-box-zoom', n);
     $('shelf').style.setProperty('--card', n + 'px');
   }
 
@@ -162,7 +162,7 @@ export class App {
   }
   fold(id) {
     if (this.folded.has(id)) this.folded.delete(id); else this.folded.add(id);
-    localStorage.setItem('katachi-folded', JSON.stringify([...this.folded]));
+    localStorage.setItem('figure-box-folded', JSON.stringify([...this.folded]));
     this.drawRail();
   }
   async newShelf(ids = [], parent = 0) {
@@ -344,14 +344,14 @@ export class App {
     await this.reload();
   }
 
-  /** タグや棚ごと1つのファイルにまとめる。別のMacのカタチ棚へ入れるとき用。 */
+  /** タグや棚ごと1つのファイルにまとめる。別のMacのフィギュアボックスへ入れるとき用。 */
   async carry(ids) {
     toast('持ち出すファイルを作っています…');
     try {
       const r = await post('items/pack', { ids });
       const a = h('a', { href: '/pack/' + r.file, download: '' });
       document.body.append(a); a.click(); a.remove();
-      toast(`${r.count}件をまとめました。ダウンロードフォルダのファイルを、別のMacのカタチ棚へドラッグすると、タグや棚ごと入ります。`);
+      toast(`${r.count}件をまとめました。ダウンロードフォルダのファイルを、別のMacのフィギュアボックスへドラッグすると、タグや棚ごと入ります。`);
     } catch (e) { toast(e.message); }
   }
 
@@ -390,7 +390,7 @@ export class App {
   }
 }
 
-if (!globalThis.KATACHI_TEST) {
+if (!globalThis.FIGURE_BOX_TEST) {
   const app = new App();
   app.init().catch(e => {
     fill($('empty'), h('h2', {}, '画面を準備できませんでした'), h('p', {}, e.message));

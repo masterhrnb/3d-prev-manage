@@ -8,6 +8,8 @@ import re
 import shutil
 import sqlite3
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
-from app import convert, importer, licenses, macos, pictures, polyhaven, unpack, volumes
+from app import convert, importer, licenses, macos, old_name, pictures, polyhaven, unpack, volumes
 from app.formats import PREVIEW, STORE_ONLY
 from app.importer import ImportProblem
 from app.library import Library
@@ -439,7 +441,7 @@ class TestRarAnd7z(Base):
         at = good.index(S.stl()) + 100
         flipped = good[:at] + bytes([good[at] ^ 255]) + good[at + 1:]
         for name, data in {"a.rar": b"Rar!", "b.rar": flipped, "c.rar": good[:200], "d.7z": S.SEVENZIP[:-40], "e.7z": S.SEVENZIP[:60] + b"\0" * 8 + S.SEVENZIP[68:], "f.7z": b""}.items():
-            with self.subTest(name), mock.patch.dict(os.environ, {"KATACHI_NO_TOOLS": "1"}):
+            with self.subTest(name), mock.patch.dict(os.environ, {"FIGURE_BOX_NO_TOOLS": "1"}):
                 self.refused(name, data, "")
 
     def test_too_big_or_too_many(self):
@@ -615,10 +617,10 @@ class TestLibrary(Base):
         self.assertEqual(len(c.state()["items"]), 2)
         self.assertIn("こちらのメモ", [i["note"] for i in c.state()["items"]])
         # 他人が作った持ち出しファイルでも、外へは書かない。変な値は使わない。
-        evil = {"app": "katachi-dana", "packages": {"0" * 16: {"title": "x", "items": [{"main": "a.stl", "ext": "stl", "name": "", "rating": 99, "license": "nope", "source_url": "javascript:1", "shelves": [["", "x"]]}]}, "../../etc": {"items": []}}}
+        evil = {"app": "figure-box", "packages": {"0" * 16: {"title": "x", "items": [{"main": "a.stl", "ext": "stl", "name": "", "rating": 99, "license": "nope", "source_url": "javascript:1", "shelves": [["", "x"]]}]}, "../../etc": {"items": []}}}
         bad = os.path.join(self.src, "evil.zip")
         with zipfile.ZipFile(bad, "w") as z:
-            z.writestr("katachi-dana.json", json.dumps(evil))
+            z.writestr("figure-box.json", json.dumps(evil))
             z.writestr("packages/%s/a.stl" % ("0" * 16), S.stl() + b"\0")
             z.writestr("../../out.stl", S.stl())
         c.add_bundle(bad)
@@ -686,6 +688,95 @@ class TestLibrary(Base):
         self.assertEqual(self.lib().state()["items"][0]["tags"], ["残る"])
 
 
+class TestOldName(Base):
+    """名前を変える前の保存先と、持ち出したファイルを引き継ぐ。"""
+
+    def make(self, name):
+        path = os.path.join(self.tmp, name)
+        lib = Library(path)
+        root = self.put({"box.stl": S.stl()})
+        lib.add_unit(importer.plan(os.path.join(root, "box.stl"))[0])
+        lib.update([i["id"] for i in lib.state()["items"]], {"add_tags": ["木"]})
+        return path, lib
+
+    def names(self, path):
+        lib = Library(path)
+        try:
+            return [(i["name"], i["tags"]) for i in lib.state()["items"] if os.path.isfile(lib.file_path(i["package_id"], i["main"]))]
+        finally:
+            lib.close()
+
+    def test_moves_with_everything_inside(self):
+        old, lib = self.make("old")
+        lib.close()
+        new = os.path.join(self.tmp, "new")
+        os.mkdir(new)
+        path, note = old_name.library(new, old)
+        self.assertEqual(path, new)
+        self.assertIn(new, note)
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(self.names(new), [("box", ["木"])])
+        self.assertEqual(old_name.library(new, old), (new, ""))
+
+    def test_waits_while_the_old_app_is_open(self):
+        old, lib = self.make("old")
+        new = os.path.join(self.tmp, "new")
+        with self.assertRaises(RuntimeError):
+            old_name.library(new, old)
+        lib.close()
+        with self.assertRaises(RuntimeError):
+            old_name.library(new, old, open_now={os.path.realpath(old)})
+        self.assertTrue(old_name.has_library(old))
+        self.assertFalse(os.path.exists(new))
+
+    def test_never_mixes_two_libraries(self):
+        (old, a), (new, b) = self.make("old"), self.make("new")
+        a.close(), b.close()
+        path, note = old_name.library(new, old)
+        self.assertEqual(path, new)
+        self.assertIn(old, note)
+        self.assertTrue(old_name.has_library(old))
+
+    def test_stays_when_it_cannot_move(self):
+        old, lib = self.make("old")
+        lib.close()
+        new = os.path.join(self.tmp, "new")
+        S.write(new, {"memo.txt": b"x"})  # 別の用途で使われている同じ名前のフォルダ
+        self.assertEqual(old_name.library(new, old), (old, ""))
+        self.assertEqual(self.names(old), [("box", ["木"])])
+
+    def test_nothing_old(self):
+        self.assertEqual(old_name.library(os.path.join(self.tmp, "n"), os.path.join(self.tmp, "o")), (os.path.join(self.tmp, "n"), ""))
+
+    def test_old_bundle(self):
+        path, lib = self.make("one")
+        now, before = os.path.join(self.tmp, "now.zip"), os.path.join(self.tmp, "before.zip")
+        lib.pack([i["id"] for i in lib.state()["items"]], now)
+        lib.close()
+        with zipfile.ZipFile(now) as a, zipfile.ZipFile(before, "w") as b:
+            for n in a.namelist():
+                b.writestr(old_name.BUNDLE if n == importer.BUNDLE else n, a.read(n))
+        two = Library(os.path.join(self.tmp, "two"))
+        self.assertEqual(importer.plan(before)[0]["kind"], "bundle")
+        two.add_bundle(before)
+        two.close()
+        self.assertEqual(self.names(two.root), [("box", ["木"])])
+
+    def test_start_from_home(self):
+        old, lib = self.make("KatachiLibrary")
+        lib.close()
+        env = {k: v for k, v in os.environ.items() if not k.endswith("_LIBRARY")}
+        p = subprocess.Popen([sys.executable, "-m", "app", "--no-open", "--port", "48710"], cwd=HERE, env=dict(env, HOME=self.tmp, PYTHONUTF8="1"), stdout=subprocess.PIPE)
+        try:
+            out = [p.stdout.readline().decode("utf-8") for _ in range(4)]
+        finally:
+            p.terminate()
+            p.communicate()
+        self.assertIn("新しい名前に変えました", out[0])
+        self.assertIn("FigureBoxLibrary", out[3])
+        self.assertEqual(self.names(os.path.join(self.tmp, "FigureBoxLibrary")), [("box", ["木"])])
+
+
 class TestServer(Base):
     def setUp(self):
         super().setUp()
@@ -697,7 +788,7 @@ class TestServer(Base):
 
     def call(self, method, path, body=None, headers=None, own=True):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        h = {"X-Katachi": "1"} if own else {}
+        h = {"X-Figure-Box": "1"} if own else {}
         h.update(headers or {})
         if isinstance(body, dict):
             body = json.dumps(body).encode()
@@ -823,7 +914,7 @@ class TestPolyHaven(TestServer):
         i = self.call("GET", "/api/state")[1]["items"][0]
         self.assertEqual((i["name"], i["author"], i["license"], i["source_url"], i["tags"], i["missing"]),
                          ("Chair 01", "Some One", "cc0", "https://polyhaven.com/a/Chair_01", ["Poly Haven"], []))
-        self.assertTrue(all(a.startswith("KatachiDana/") for a in FakePolyHaven.agents))
+        self.assertTrue(all(a.startswith("FigureBox/") for a in FakePolyHaven.agents))
 
     def test_broken_download_is_refused(self):
         self.call("POST", "/api/polyhaven/enable", {"on": True})

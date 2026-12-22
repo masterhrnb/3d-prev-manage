@@ -139,7 +139,7 @@ export function openOutput(items) {
     renderer?.dispose();
     const names = Object.keys(files);
     if (names.length === 1) save(new Blob([files[names[0]]]), names[0]);
-    else if (names.length) { const { zipSync } = await mod('libs', 'fflate.module'); save(new Blob([zipSync(files, { level: 1 })]), `カタチ棚から${names.length}件.zip`); }
+    else if (names.length) { const { zipSync } = await mod('libs', 'fflate.module'); save(new Blob([zipSync(files, { level: 1 })]), `フィギュアボックスから${names.length}件.zip`); }
     fill(body, h('h2', {}, names.length ? `${names.length}件を書き出しました` : '書き出せませんでした'),
       names.length > 0 && h('p', {}, `ダウンロードフォルダに入ります。${names.length === 1 ? `${bytes(files[names[0]].length)}、${count(last.triangles)}面、大きさ ${last.size.map(x => x.toLocaleString('ja-JP', { maximumSignificantDigits: 4 })).join(' × ')}` : ''}`),
       bad.length > 0 && h('ul', { class: 'list' }, bad.map(b => h('li', {}, b))),

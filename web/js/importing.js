@@ -100,7 +100,7 @@ export class Importing {
     };
     const boxes = rows.map(({ u, i }) => h('input', { type: 'checkbox', checked: picks.get(i), disabled: Boolean(u.problem), onchange: e => { picks.set(i, e.target.checked); recount(); } }));
     const all = on => { rows.forEach(({ u, i }, n) => { picks.set(i, on && !u.problem); boxes[n].checked = picks.get(i); }); recount(); };
-    const kinds = { folder: 'フォルダ', file: 'ファイル' }, own = 'カタチ棚から持ち出したもの(タグや棚も戻す)';
+    const kinds = { folder: 'フォルダ', file: 'ファイル' }, own = 'フィギュアボックスから持ち出したもの(タグや棚も戻す)';
     const packs = { zip: 'ZIP', rar: 'RAR', '7z': '7z', lzh: 'LZH', tar: 'TAR', unity: 'unitypackage' };
     const about = u => [u.kind === 'bundle' ? own : packs[u.pack] ?? kinds[u.kind], u.parts > 1 && `${u.parts}つに分割`, u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(),
       u.unknown && '中身は開くまで分かりません', bytes(u.bytes)].filter(Boolean).join(' / ');

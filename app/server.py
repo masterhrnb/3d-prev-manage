@@ -15,12 +15,13 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, convert, importer, macos, polyhaven
+from . import __version__, convert, importer, macos, old_name, polyhaven
 from .importer import ImportProblem
 from .library import Library
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 PORT = 47830
+HOME = "~/FigureBoxLibrary"
 MAX_JSON = 4 * 1024 * 1024
 MAX_THUMB = 8 * 1024 * 1024
 TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".css": "text/css",
@@ -252,7 +253,7 @@ def explain(e):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "KatachiDana"
+    server_version = "FigureBox"
     sys_version = ""
     app = None
 
@@ -270,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
             return False
-        return self.command in ("GET", "HEAD") or self.headers.get("X-Katachi") == "1"
+        return self.command in ("GET", "HEAD") or self.headers.get("X-Figure-Box") == "1"
 
     def reply(self, status, data=b"", ctype="application/json", headers=None):
         if not isinstance(data, bytes):
@@ -330,16 +331,16 @@ class Handler(BaseHTTPRequestHandler):
         path, q = unquote(u.path), {k: v[0] for k, v in parse_qs(u.query).items()}
         lib = self.app.lib
         if path == "/api/ping":
-            return self.reply(200, {"app": "katachi-dana", "version": __version__, "library": lib.root})
+            return self.reply(200, {"app": "figure-box", "version": __version__, "library": lib.root})
         if path == "/api/state":
             st = lib.state()
             st.update(library=lib.root, version=__version__, mac=macos.IS_MAC, can_look=macos.IS_MAC, can_convert=convert.available())
             return self.reply(200, st)
         if path == "/api/export.csv":
-            return self.reply(200, lib.export_csv(), "text/csv", {"Content-Disposition": 'attachment; filename="katachi-dana.csv"'})
+            return self.reply(200, lib.export_csv(), "text/csv", {"Content-Disposition": 'attachment; filename="figure-box.csv"'})
         if path == "/api/export.json":
             return self.reply(200, json.dumps(lib.state(), ensure_ascii=False, indent=1).encode("utf-8"), "application/json",
-                              {"Content-Disposition": 'attachment; filename="katachi-dana.json"'})
+                              {"Content-Disposition": 'attachment; filename="figure-box.json"'})
         if path == "/api/polyhaven/search":
             self.app.ph_ready()
             return self.reply(200, polyhaven.search(q.get("q", "")))
@@ -351,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.isfile(full):
                 return self.reply(404)
             day = time.strftime("%Y%m%d")
-            self.send_file(full, {"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="katachi-dana-%s.zip"' % day})
+            self.send_file(full, {"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="figure-box-%s.zip"' % day})
             os.remove(full)
             return
         if re.match(r"^/converted/[0-9a-f]{16}\.(glb|stl)$", path):
@@ -457,21 +458,34 @@ def running(port):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open("http://127.0.0.1:%d/api/ping" % port, timeout=2) as r:
             info = json.loads(r.read())
-            return info if info.get("app") == "katachi-dana" else None
+            return info if info.get("app") in ("figure-box", old_name.APP) else None
     except Exception:
         return None
 
 
+def stop(why, a):
+    """始められない理由を伝える。アプリの形で開いたときはターミナルがないので、Macの小窓でも出す。"""
+    print(why, file=sys.stderr)
+    if not a.no_open:
+        macos.tell(str(why))
+    return 1
+
+
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="katachi-dana", description="手元の3Dモデルを整理するアプリ")
-    p.add_argument("--library", default=os.environ.get("KATACHI_LIBRARY", "~/KatachiLibrary"), help="ライブラリの場所(既定: ~/KatachiLibrary)")
+    p = argparse.ArgumentParser(prog="figure-box", description="手元の3Dモデルを整理するアプリ")
+    p.add_argument("--library", default=os.environ.get("FIGURE_BOX_LIBRARY") or os.environ.get(old_name.LIBRARY_ENV), help="ライブラリの場所(既定: %s)" % HOME)
     p.add_argument("--port", type=int, default=PORT)
     p.add_argument("--no-open", action="store_true", help="画面を自動で開かない")
     a = p.parse_args(argv)
-    root = os.path.realpath(os.path.expanduser(a.library))
-    for port in range(a.port, a.port + 10):
-        info = running(port)
-        if info and info.get("library") == root:
+    others = [(port, running(port)) for port in range(a.port, a.port + 10)]
+    try:
+        old = {i.get("library") for _, i in others if i and i["app"] == old_name.APP}
+        path, note = (a.library, "") if a.library else old_name.library(HOME, open_now=old)
+    except RuntimeError as e:
+        return stop(e, a)
+    root = os.path.realpath(os.path.expanduser(path))
+    for port, info in others:
+        if info and info["app"] == "figure-box" and info.get("library") == root:
             print("もう動いているので、画面だけを開きます。")
             if not a.no_open:
                 macos.open_window("http://127.0.0.1:%d/" % port)
@@ -485,15 +499,16 @@ def main(argv=None):
         except OSError:
             continue
     if server is None:
-        print("使える受付口が見つかりません。--port で別の番号を指定してください。", file=sys.stderr)
-        return 1
+        return stop("使える受付口が見つかりません。--port で別の番号を指定してください。", a)
     try:
         Handler.app = App(root)
     except RuntimeError as e:
-        print(e, file=sys.stderr)
-        return 1
+        server.server_close()
+        return stop(e, a)
+    if note:
+        print(note, flush=True)
     url = "http://127.0.0.1:%d/" % server.server_address[1]
-    print("カタチ棚 %s\n画面: %s\nライブラリ: %s\n終わるときは、画面の「終了」か、ここで Control + C を押してください。" % (__version__, url, root), flush=True)
+    print("フィギュアボックス %s\n画面: %s\nライブラリ: %s\n終わるときは、画面の「終了」か、ここで Control + C を押してください。" % (__version__, url, root), flush=True)
     if not a.no_open:
         threading.Timer(0.5, macos.open_window, [url]).start()
     try:

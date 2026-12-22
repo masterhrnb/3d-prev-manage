@@ -35,7 +35,7 @@ jobs:
       - name: 本体のテスト(Mac標準のPython)
         timeout-minutes: 6
         run: /usr/bin/python3 -W ignore -m unittest discover -s tests -t .
-        env: { KATACHI_NO_TOOLS: '1' }
+        env: { FIGURE_BOX_NO_TOOLS: '1' }
       - name: BlenderとOpenSCADを入れる
         if: always() && inputs.apps
         run: brew install --cask blender; brew install --cask openscad@snapshot

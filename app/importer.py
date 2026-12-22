@@ -15,7 +15,7 @@ import unicodedata
 import zipfile
 from urllib.parse import unquote
 
-from . import licenses, macos, volumes
+from . import licenses, macos, old_name, volumes
 from .formats import DOCS, KEEP, MODELS, SIDECARS, TEXTURE_DIRS, TEXTURES, ext_of, stem_of
 
 MAX_FILES = 20000
@@ -255,11 +255,14 @@ def plan(path, mode="auto"):
     return units
 
 
+BUNDLE = "figure-box.json"  # 持ち出したファイルの中の、情報の名前
+
+
 def is_bundle(path):
-    """カタチ棚から持ち出したファイルか。"""
+    """フィギュアボックスから持ち出したファイルか。"""
     try:
         with zipfile.ZipFile(path) as z:
-            return z.infolist()[0].filename == "katachi-dana.json"
+            return z.infolist()[0].filename in (BUNDLE, old_name.BUNDLE)
     except (zipfile.BadZipFile, OSError, ValueError, IndexError):
         return False
 
@@ -267,7 +270,7 @@ def is_bundle(path):
 def count_bundle(path):
     try:
         with zipfile.ZipFile(path) as z:
-            groups = json.loads(z.read("katachi-dana.json").decode("utf-8"))["packages"]
+            groups = json.loads(z.read(z.infolist()[0]).decode("utf-8"))["packages"]
         items = [i for g in groups.values() for i in g["items"]]
         return {"models": len(items), "formats": sorted({str(i["ext"]) for i in items})}
     except (KeyError, ValueError, AttributeError, TypeError, zipfile.BadZipFile):

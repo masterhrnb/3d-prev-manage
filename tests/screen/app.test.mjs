@@ -297,7 +297,7 @@ test('形の似たもの、並べて比べる、書き出す', async () => {
   dump('output');
   click('書き出す', ask);
   await until(() => /2件を書き出しました/.test(text(ask)), '書き出し');
-  assert.equal(sent.find(x => typeof x === 'string'), 'カタチ棚から2件.zip');
+  assert.equal(sent.find(x => typeof x === 'string'), 'フィギュアボックスから2件.zip');
   click('閉じる', ask);
   app.go('all');
 });
@@ -309,14 +309,14 @@ test('情報ごと持ち出して、別のライブラリへ入れる', async ()
   await until(() => links.length, '持ち出し');
   const r = await fetch(links[0]);
   assert.equal(r.status, 200);
-  const file = path.join(server.tmp, 'bundle.katachi.zip');
+  const file = path.join(server.tmp, 'bundle.zip');
   fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
   app.importing.open();
   const box = document.querySelector('dialog');
   box.querySelector('input[type=text]').value = file;
   click('調べる', box);
   await until(() => box.querySelector('.list'), '一覧');
-  assert.match(text(box.querySelector('.list')), /カタチ棚から持ち出したもの/);
+  assert.match(text(box.querySelector('.list')), /フィギュアボックスから持ち出したもの/);
   app.importing.close();
 });
 

@@ -1,5 +1,5 @@
 {
-  "name": "katachi-dana-screen-tests",
+  "name": "figure-box-screen-tests",
   "private": true,
   "type": "module",
   "description": "画面側のテスト。アプリを使うだけなら必要ない。",

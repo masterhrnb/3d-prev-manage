@@ -233,7 +233,7 @@ slow = []
 
 def quick_look(path):
     """そのソフトがMacに入っていれば、Finderで見えるのと同じ見本をMacに作ってもらう。"""
-    if not macos.IS_MAC or os.environ.get("KATACHI_NO_TOOLS") or len(slow) > 1:
+    if not macos.IS_MAC or os.environ.get("FIGURE_BOX_NO_TOOLS") or len(slow) > 1:
         return None
     with tempfile.TemporaryDirectory() as tmp:
         try:

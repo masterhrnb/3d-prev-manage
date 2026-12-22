@@ -3,7 +3,7 @@ export class ApiError extends Error {}
 async function call(method, url, body, type) {
   let r;
   try {
-    r = await fetch(url, { method, body, headers: { 'X-Katachi': '1', ...(type ? { 'Content-Type': type } : {}) } });
+    r = await fetch(url, { method, body, headers: { 'X-Figure-Box': '1', ...(type ? { 'Content-Type': type } : {}) } });
   } catch {
     throw new ApiError('アプリ本体につながりません。ターミナルの画面が閉じていないか確認してください。');
   }

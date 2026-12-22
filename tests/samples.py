@@ -50,7 +50,7 @@ def gltf_parts(animated=False, image_uri="textures/check.png", extras=None, copy
            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
            {"bufferView": 2, "componentType": 5126, "count": 24, "type": "VEC2"},
            {"bufferView": 3, "componentType": 5123, "count": 36, "type": "SCALAR"}]
-    doc = {"asset": {"version": "2.0", "generator": "katachi-dana tests"}, "scene": 0, "scenes": [{"nodes": [0]}],
+    doc = {"asset": {"version": "2.0", "generator": "figure-box tests"}, "scene": 0, "scenes": [{"nodes": [0]}],
            "nodes": [{"mesh": 0, "name": "box"}],
            "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "indices": 3, "material": 0}]}],
            "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": .8}}]}

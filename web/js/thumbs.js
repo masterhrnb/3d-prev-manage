@@ -4,7 +4,7 @@ import { bytes, canPreview } from './formats.js';
 
 const WAIT = 180e3; // これより長くかかるものは、いったん飛ばして次へ進む
 const LIMIT = 200e6; // これより大きいものは、開いたときに作る
-const TRYING = 'katachi-trying';
+const TRYING = 'figure-box-trying';
 
 export class Thumbs {
   constructor({ onDone, onState, makeStage, paint = flat }) {

@@ -15,7 +15,7 @@ export const root = path.resolve(import.meta.dirname, '../..');
 const python = process.env.PYTHON ?? 'python3';
 
 export async function startServer() {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'katachi-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'figure-box-'));
   const port = 20000 + Math.floor(Math.random() * 30000);
   const child = spawn(python, ['-m', 'app', '--no-open', '--port', String(port), '--library', path.join(tmp, 'lib')], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
   const base = await new Promise((ok, no) => {
@@ -38,7 +38,7 @@ export function installDom(base) {
   for (const k of ['document', 'location', 'localStorage', 'HTMLElement', 'Element', 'Node', 'DOMParser', 'KeyboardEvent', 'MouseEvent', 'Event', 'CustomEvent', 'ProgressEvent', 'getComputedStyle'])
     Object.defineProperty(globalThis, k, { value: w[k], configurable: true, writable: true });
   Object.assign(globalThis, {
-    window: w, self: globalThis, devicePixelRatio: 1, KATACHI_TEST: true,
+    window: w, self: globalThis, devicePixelRatio: 1, FIGURE_BOX_TEST: true,
     addEventListener: w.addEventListener.bind(w), dispatchEvent: w.dispatchEvent.bind(w),
     requestAnimationFrame: f => setTimeout(() => f(performance.now()), 16), cancelAnimationFrame: clearTimeout,
     ResizeObserver: class { observe() {} disconnect() {} }, Worker: fakeWorker(),

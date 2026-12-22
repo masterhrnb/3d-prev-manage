@@ -60,6 +60,12 @@ def pick(kind):
     return r.stdout.decode("utf-8", "replace").strip(), ""
 
 
+def tell(text):
+    if IS_MAC:
+        script = 'on run argv\ndisplay dialog (item 1 of argv) with title "フィギュアボックス" buttons {"閉じる"} default button 1 with icon caution\nend run'
+        subprocess.Popen(["/usr/bin/osascript", "-e", script, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def reveal(path):
     if IS_MAC:
         subprocess.Popen(["/usr/bin/open", "-R", path])

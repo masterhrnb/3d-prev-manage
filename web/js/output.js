@@ -52,6 +52,13 @@ export async function lighten(object, ratio) {
 }
 
 const parts = object => { const out = []; object.traverse(o => { if (o.isMesh) out.push(o); }); return out; };
+/** 画像を作れる状態のブラウザーか(まれに、作れない状態になることがある)。 */
+const canPaint = () => new Promise(ok => {
+  const c = document.createElement('canvas');
+  if (!c.getContext('2d')) { ok(false); return; }
+  c.width = c.height = 4;
+  c.toBlob(b => ok(Boolean(b)));
+});
 const triangles = object => { let n = 0; object.traverse(o => { if (o.isMesh) n += (o.geometry.index?.count ?? o.geometry.attributes.position.count) / 3; }); return Math.round(n); };
 
 /** options: { kind, ratio, scale, longest, up } 戻り値: { data, triangles, size } */
@@ -78,6 +85,7 @@ export async function convertModel(item, { kind = 'glb', ratio = 1, scale = 1, l
     });
   }
   if (kind === 'glb' || kind === 'usdz') {
+    if (parts(root).some(o => [o.material].flat().some(m => m.map)) && !await canPaint()) throw new Error('このブラウザーでは、画像の付いたモデルを書き出せませんでした。ブラウザーを開き直すか、Chromeで試してください。STL・OBJ・PLYなら書き出せます。');
     // 圧縮された画像は、そのままでは書き出せないので、普通の画像に戻す。
     const done = new Map();
     for (const o of parts(root)) for (const m of [o.material].flat()) for (const [k, v] of Object.entries(m)) {

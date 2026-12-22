@@ -145,7 +145,7 @@ def main(kind):
     server = subprocess.Popen([sys.executable, "-m", "app", "--no-open", "--port", "47920", "--library", os.path.join(tmp, "lib")], cwd=HERE, stdout=subprocess.PIPE)
     base = "http://127.0.0.1:47920/"
     b = None
-    results, bad, draws = [], [], True
+    results, bad, draws, paints = [], [], True, {}
 
     def step(name, run):
         try:
@@ -258,6 +258,9 @@ def main(kind):
         ids["coffeemat"] = ids[shown["coffeemat"]]
         out = []
         for name, kind in (("coffeemat", "glb"), ("coffeemat", "usdz"), ("step-box", "stl"), ("gltf", "obj"), ("gltf", "ply"), ("blend-box", "usdz")):
+            if name == "coffeemat" and not paints.get("image/png"):
+                out.append("画像付きの書き出しは、この環境のSafariが画像を作れないので飛ばした")
+                continue
             r = b.wait("""const { convertModel } = await import('/js/output.js'), THREE = await import('three');
                 const item = (await (await fetch('/api/state')).json()).items.find(i => i.id === args[0]), renderer = new THREE.WebGLRenderer();
                 try { const r = await convertModel(item, { kind: args[1], ratio: 0.5 }, renderer); return [r.triangles, r.data.byteLength ?? r.data.length]; } finally { renderer.dispose(); }""", ids[name], kind)
@@ -327,12 +330,13 @@ def main(kind):
         b.go(base)
         draws = b.run("const g = document.createElement('canvas').getContext('webgl2'); return Boolean(g?.getShaderPrecisionFormat(g.VERTEX_SHADER, g.HIGH_FLOAT) && g.getParameter(g.VERSION))")
         print("3D表示:", draws, flush=True)
-        print("画像作り:", b.wait("""const out = {}; try { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(8, 8, 9, 9);
+        paints = b.wait("""const out = {}; try { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(8, 8, 9, 9);
             for (const k of ['image/webp', 'image/png', 'image/jpeg']) { out[k] = await new Promise(r => c.toBlob(b => r(b && b.type + ' ' + b.size), k)); out['url ' + k] = c.toDataURL(k).slice(0, 30); }
             out.gl = Boolean(document.createElement('canvas').getContext('webgl2'));
             out.pixel = [...g.getImageData(10, 10, 1, 1).data].join();
             } catch (e) { out.error = String(e); }
-            const { png } = await import('/js/picture.js'), own = await png({ width: 8, height: 8, data: new Uint8ClampedArray(256).fill(200) }), i = new Image(); i.src = URL.createObjectURL(own); await i.decode(); out.own = own.size + ' ' + i.naturalWidth; return out;"""), flush=True)
+            const { png } = await import('/js/picture.js'), own = await png({ width: 8, height: 8, data: new Uint8ClampedArray(256).fill(200) }), i = new Image(); i.src = URL.createObjectURL(own); await i.decode(); out.own = own.size + ' ' + i.naturalWidth; return out;""")
+        print("画像作り:", paints, flush=True)
         step("import", import_all)
         step("thumbs", thumbs)
         if draws:

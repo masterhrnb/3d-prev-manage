@@ -75,7 +75,7 @@ export function distance(a, b) {
   for (let i = 0; i < BARS; i++) s += Math.abs(a[i] - b[i]);
   return s / 999 / 2 + (Math.abs(a[BARS] - b[BARS]) + Math.abs(a[BARS + 1] - b[BARS + 1])) / 999 * 0.35;
 }
-export const SAME = 0.05, NEAR = 0.3;
+export const SAME = 0.05, NEAR = 0.15;
 
 /** 形の近い順。itemそのものは入れない。 */
 export const similar = (items, item, limit = NEAR) => items.filter(i => i.id !== item.id && !i.trashed_at).map(i => ({ item: i, gap: distance(item.stats.shape, i.stats.shape) }))

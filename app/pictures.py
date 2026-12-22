@@ -228,14 +228,18 @@ def embedded(path):
     return best[1] if best else None
 
 
+slow = []
+
+
 def quick_look(path):
     """そのソフトがMacに入っていれば、Finderで見えるのと同じ見本をMacに作ってもらう。"""
-    if not macos.IS_MAC:
+    if not macos.IS_MAC or os.environ.get("KATACHI_NO_TOOLS") or len(slow) > 1:
         return None
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            subprocess.run(["/usr/bin/qlmanage", "-t", "-s", "512", "-o", tmp, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            subprocess.run(["/usr/bin/qlmanage", "-t", "-s", "512", "-o", tmp, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
         except (OSError, subprocess.SubprocessError):
+            slow.append(path)  # 返事のないMacで何度も待たせない
             return None
         for n in os.listdir(tmp):
             if n.endswith(".png"):

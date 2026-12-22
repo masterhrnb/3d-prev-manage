@@ -18,41 +18,49 @@ env:
   PICTURES: ${{ inputs.pictures && '1' || '' }}
 
 jobs:
-  mac:
+  core:
     if: github.event.repository.private == false
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - name: 環境
         run: sw_vers; /usr/bin/python3 --version; /usr/bin/bsdtar --version
       - name: 本体のテスト(Mac標準のPython)
-        timeout-minutes: 5
+        timeout-minutes: 6
         run: /usr/bin/python3 -W ignore -m unittest discover -s tests -t .
         env: { KATACHI_NO_TOOLS: '1' }
       - name: Macだけの機能
         timeout-minutes: 5
         if: always()
         run: /usr/bin/python3 -W ignore -m tests.mac.system
-      - name: Safari
-        timeout-minutes: 9
-        if: always()
-        run: |
-          sudo safaridriver --enable
-          /usr/bin/python3 -W ignore -m tests.mac.browser safari
-      - name: Chrome
-        timeout-minutes: 9
-        if: always()
-        run: /usr/bin/python3 -W ignore -m tests.mac.browser chrome
+
+  browser:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+        browser: [safari, chrome]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Safariの自動操作を許可する
+        if: matrix.browser == 'safari'
+        run: sudo safaridriver --enable
+      - name: 画面を操作する
+        timeout-minutes: 12
+        run: /usr/bin/python3 -W ignore -m tests.mac.browser ${{ matrix.browser }}
       - name: 画面の写し
         if: always()
         uses: actions/upload-artifact@v5
         with:
-          name: screens-${{ matrix.os }}
+          name: screens-${{ matrix.os }}-${{ matrix.browser }}
           path: tests/out/mac
           retention-days: 7
 

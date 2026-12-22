@@ -14,7 +14,7 @@ import time
 import unittest
 import urllib.request
 
-from app import importer, macos, unlock, unpack
+from app import convert, importer, macos, unlock, unpack
 from app.library import Library
 from tests import samples as S
 
@@ -79,6 +79,23 @@ class TestMac(unittest.TestCase):
         got = macos.look(os.path.join(self.tmp, "a.png"))
         print("画像認識", got)
         self.assertIsInstance(got, list)
+
+    def test_real_apps(self):
+        """入っていれば、本物のBlenderとOpenSCADに形を作ってもらう。"""
+        have = convert.available()
+        if not any(have.values()):
+            self.skipTest("BlenderもOpenSCADも入っていない")
+        S.write(self.tmp, {"in/a.blend": S.made("box.blend"), "in/b.scad": S.scad()})
+        lib = Library(os.path.join(self.tmp, "lib"))
+        self.addCleanup(lib.close)
+        for unit in importer.plan(os.path.join(self.tmp, "in")):
+            lib.add_unit(unit)
+        for item in lib.state()["items"]:
+            if have[item["ext"]]:
+                start, kind = time.time(), lib.convert(item["id"])
+                size = os.path.getsize(os.path.join(lib.root, "converted", item["id"] + "." + kind))
+                print(item["ext"], "->", kind, size, "バイト %.1f秒" % (time.time() - start))
+                self.assertGreater(size, 300)
 
     def test_start_command(self):
         p = subprocess.Popen([os.path.join(HERE, "start.command"), "--no-open", "--port", "47911", "--library", os.path.join(self.tmp, "lib")], cwd="/")

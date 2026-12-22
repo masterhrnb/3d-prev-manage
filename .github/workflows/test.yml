@@ -7,6 +7,7 @@ on:
     paths-ignore: ['docs/**', '**.md']
   workflow_dispatch:
     inputs:
+      apps: { type: boolean, description: 試験用のMacに無料のBlenderとOpenSCADを入れて、連携も確かめる, default: false }
       pictures: { type: boolean, description: 画面の写しを記録にも書き出す, default: false }
 permissions:
   contents: read
@@ -34,6 +35,9 @@ jobs:
         timeout-minutes: 6
         run: /usr/bin/python3 -W ignore -m unittest discover -s tests -t .
         env: { KATACHI_NO_TOOLS: '1' }
+      - name: BlenderとOpenSCADを入れる
+        if: always() && inputs.apps
+        run: brew install --cask blender openscad
       - name: Macだけの機能
         timeout-minutes: 5
         if: always()

@@ -1,7 +1,6 @@
 // 登録したモデルの見本画像を、裏で1つずつ作る。
 import { look, post, putThumb } from './api.js';
 import { bytes, canPreview } from './formats.js';
-import { encode } from './picture.js';
 
 const WAIT = 180e3; // これより長くかかるものは、いったん飛ばして次へ進む
 const LIMIT = 200e6; // これより大きいものは、開いたときに作る
@@ -103,7 +102,7 @@ async function flat(url) {
   g.fillStyle = '#f2efe8';
   g.fillRect(0, 0, 512, 512);
   g.drawImage(image, (512 - image.naturalWidth * k) / 2, (512 - image.naturalHeight * k) / 2, image.naturalWidth * k, image.naturalHeight * k);
-  return encode(c, null, 'image/jpeg');
+  return new Promise((ok, no) => { c.toBlob(b => (b ? ok(b) : no(new Error())), 'image/jpeg', 0.9); });
 }
 
 export async function saveThumb(stage, item) {

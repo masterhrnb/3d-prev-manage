@@ -169,6 +169,6 @@ test('ブラウザーの画像作りに頼らず、PNGを組み立てる', async
   const image = { width: 5, height: 3, data: Uint8ClampedArray.from({ length: 60 }, (_, i) => i * 37 % 256) };
   const back = PNG.sync.read(Buffer.from(await (await png(image)).arrayBuffer()));
   assert.deepEqual([back.width, back.height, [...back.data]], [5, 3, [...image.data]]);
-  const blob = await encode({ toBlob: done => done(null) }, image);
+  const blob = await encode(image);
   assert.equal(blob.type, 'image/png');
 });

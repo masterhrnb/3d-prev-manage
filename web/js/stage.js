@@ -182,7 +182,7 @@ export class Stage {
     // 見本画像は棚の板に立って見えるよう、下の余白をなくす。
     this.camera.setViewOffset(size, size, 0, -Math.max(0, this.floorGap() * size - 2), size, size);
     this.draw();
-    const flat = this.copy(size), blob = flat ? encode(flat.canvas, flat.image) : new Promise(r => this.renderer.domElement.toBlob(r, 'image/webp', 0.88));
+    const blob = encode(this.read(size));
     this.camera.clearViewOffset();
     this.grid.visible = grid;
     this.resize(width / ratio, height / ratio, ratio);
@@ -191,12 +191,9 @@ export class Stage {
     return blob;
   }
 
-  /** いま描いた絵を、普通の画像用の板へ写す。Safariでは、3Dの画面をそのまま画像にできないことがあるため。 */
-  copy(size) {
-    const flat = document.createElement('canvas'), g = flat.getContext('2d');
-    if (!g) return null;
-    flat.width = flat.height = size;
-    const gl = this.renderer.getContext(), raw = new Uint8Array(size * size * 4), image = g.createImageData(size, size), out = image.data;
+  /** いま描いた絵を、点の並びとして読み取る。 */
+  read(size) {
+    const gl = this.renderer.getContext(), raw = new Uint8Array(size * size * 4), data = new Uint8ClampedArray(size * size * 4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, raw);
     this.renderer.resetState();
@@ -204,11 +201,10 @@ export class Stage {
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
       const s = ((size - 1 - y) * size + x) * 4, d = (y * size + x) * 4, a = raw[s + 3];
       if (!a) continue;
-      for (let c = 0; c < 3; c++) out[d + c] = raw[s + c] * 255 / a;
-      out[d + 3] = a;
+      for (let c = 0; c < 3; c++) data[d + c] = raw[s + c] * 255 / a;
+      data[d + 3] = a;
     }
-    g.putImageData(image, 0, 0);
-    return { canvas: flat, image };
+    return { width: size, height: size, data };
   }
 
   /** 画面の下の端からモデルまでの空き(高さを1としたとき)。 */

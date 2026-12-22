@@ -23,8 +23,14 @@ export async function png({ width, height, data }) {
   return new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), ...chunk('IHDR', new Uint8Array([...word(width), ...word(height), 8, 6, 0, 0, 0])), ...chunk('IDAT', body), ...chunk('IEND', new Uint8Array())], { type: 'image/png' });
 }
 
-/** 板に描いたものを画像ファイルにする。Safariでは、板からの画像作りが失敗することがあるので、そのときは自分で組み立てる。 */
-export async function encode(canvas, image, kind = 'image/webp') {
-  const blob = await new Promise(r => { try { canvas.toBlob(r, kind, 0.88); } catch { r(null); } });
-  return blob ?? png(image ?? canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height));
+/** 画像ファイルにする。ブラウザーに任せられないとき(Safariで失敗することがある)は、自分で組み立てる。 */
+export async function encode(image, kind = 'image/webp') {
+  try {
+    const c = document.createElement('canvas');
+    c.width = image.width; c.height = image.height;
+    c.getContext('2d').putImageData(new ImageData(image.data, image.width, image.height), 0, 0);
+    const blob = await new Promise(r => { c.toBlob(r, kind, 0.88); });
+    if (blob) return blob;
+  } catch { /* 下で組み立てる */ }
+  return png(image);
 }

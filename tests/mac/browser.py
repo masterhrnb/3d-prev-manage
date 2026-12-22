@@ -327,10 +327,12 @@ def main(kind):
         b.go(base)
         draws = b.run("const g = document.createElement('canvas').getContext('webgl2'); return Boolean(g?.getShaderPrecisionFormat(g.VERTEX_SHADER, g.HIGH_FLOAT) && g.getParameter(g.VERSION))")
         print("3D表示:", draws, flush=True)
-        print("画像作り:", b.wait("""const out = {}, c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(8, 8, 9, 9);
+        print("画像作り:", b.wait("""const out = {}; try { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(8, 8, 9, 9);
             for (const k of ['image/webp', 'image/png', 'image/jpeg']) { out[k] = await new Promise(r => c.toBlob(b => r(b && b.type + ' ' + b.size), k)); out['url ' + k] = c.toDataURL(k).slice(0, 30); }
+            out.gl = Boolean(document.createElement('canvas').getContext('webgl2'));
             out.pixel = [...g.getImageData(10, 10, 1, 1).data].join();
-            const { png } = await import('/js/picture.js'), own = await png(g.getImageData(0, 0, 64, 64)), i = new Image(); i.src = URL.createObjectURL(own); await i.decode(); out.own = own.size + ' ' + i.naturalWidth; return out;"""), flush=True)
+            } catch (e) { out.error = String(e); }
+            const { png } = await import('/js/picture.js'), own = await png({ width: 8, height: 8, data: new Uint8ClampedArray(256).fill(200) }), i = new Image(); i.src = URL.createObjectURL(own); await i.decode(); out.own = own.size + ' ' + i.naturalWidth; return out;"""), flush=True)
         step("import", import_all)
         step("thumbs", thumbs)
         if draws:

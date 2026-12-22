@@ -1,0 +1,423 @@
+"""自分のMacの中だけで動く小さなサーバー。外からはつながらない。"""
+import argparse
+import json
+import mimetypes
+import os
+import shutil
+import sys
+import threading
+import traceback
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from . import __version__, importer, macos, polyhaven
+from .importer import ImportProblem
+from .library import Library
+
+WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
+PORT = 47830
+MAX_JSON = 4 * 1024 * 1024
+MAX_THUMB = 8 * 1024 * 1024
+TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".css": "text/css",
+         ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp"}
+PAGE_CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' %s; worker-src blob:; style-src 'self' 'unsafe-inline';"
+            " img-src 'self' blob: data: https://cdn.polyhaven.com; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def import_map_hash():
+    """index.html の中の import map だけを許可するための値。"""
+    import base64
+    import hashlib
+    import re
+    with open(os.path.join(WEB, "index.html"), encoding="utf-8", newline="") as f:
+        m = re.search(r'<script type="importmap">(.*?)</script>', f.read(), re.S)
+    return "'sha256-%s'" % base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
+
+
+class App:
+    def __init__(self, library_path):
+        self.lib = Library(library_path)
+        self.uploads = {}
+        self.plans = {}
+        self.lock = threading.Lock()
+        self.csp = PAGE_CSP % import_map_hash()
+
+    # ---------- 取り込み ----------
+
+    def begin(self, _):
+        token = os.urandom(12).hex()
+        with self.lock:
+            self.uploads[token] = self.lib.work_dir()
+        return {"session": token}
+
+    def upload(self, token, rel, stream, length):
+        base = self.uploads.get(token)
+        rel = importer.safe_rel(rel)
+        if not base or not rel:
+            raise ImportProblem("送られたファイル名が正しくありません。")
+        if length > importer.MAX_BYTES:
+            raise ImportProblem("1つのファイルは8GBまでです。")
+        target = os.path.join(base, *rel.split("/"))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        left = length
+        with open(target, "wb") as f:
+            while left:
+                chunk = stream.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise ImportProblem("途中で送信が切れました。")
+                f.write(chunk)
+                left -= len(chunk)
+        return {"ok": True}
+
+    def finish(self, body):
+        with self.lock:
+            base = self.uploads.pop(body.get("session"), None)
+        if not base:
+            raise ImportProblem("取り込みの途中の情報が見つかりません。")
+        try:
+            tops = os.listdir(base)
+            # フォルダを1つだけ落としたときは、パスで選んだときと同じ見分け方をする。
+            if len(tops) == 1 and os.path.isdir(os.path.join(base, tops[0])):
+                units = importer.plan(os.path.join(base, tops[0]))
+            else:
+                units = importer.plan(base, "collection")
+            for u in units:
+                u["origin"] = os.path.basename(u["origin"])
+            return self._commit(units)
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+
+    def plan(self, body):
+        path = str(body.get("path", "")).strip().strip("'\"")
+        if not path:
+            raise ImportProblem("場所を入れてください。")
+        path = os.path.realpath(os.path.expanduser(path))
+        if path == self.lib.root or path.startswith(self.lib.root + os.sep):
+            raise ImportProblem("ライブラリ自身は取り込めません。")
+        mode = body.get("mode") if body.get("mode") in ("auto", "single", "collection") else "auto"
+        units = importer.plan(path, mode)
+        token = os.urandom(12).hex()
+        with self.lock:
+            self.plans = {token: units}
+        return {"plan": token, "path": path, "units": [
+            {"title": u["title"], "kind": u["kind"], "models": u["models"], "formats": u["formats"], "bytes": u["bytes"]} for u in units]}
+
+    def commit(self, body):
+        units = self.plans.get(body.get("plan"))
+        if units is None:
+            raise ImportProblem("もう一度、場所を選び直してください。")
+        return self._commit([units[i] for i in body.get("pick", []) if isinstance(i, int) and 0 <= i < len(units)])
+
+    def _commit(self, units):
+        if not units:
+            raise ImportProblem("取り込める3Dモデルが見つかりませんでした。")
+        out = []
+        for u in units:
+            try:
+                out.append(self.lib.add_unit(u))
+            except ImportProblem as e:
+                out.append({"title": u["title"], "added": [], "same": [], "skipped": 0, "error": str(e)})
+            except OSError as e:
+                out.append({"title": u["title"], "added": [], "same": [], "skipped": 0, "error": explain(e)})
+        return {"results": out}
+
+    # ---------- Poly Haven ----------
+
+    def ph_ready(self):
+        if self.lib.setting("polyhaven") != "on":
+            raise ImportProblem("Poly Havenを使う設定になっていません。")
+
+    def ph_import(self, body):
+        self.ph_ready()
+        tmp = self.lib.work_dir()
+        try:
+            info = polyhaven.download(body.get("id", ""), str(body.get("res", "")), tmp)
+            unit = importer.plan(tmp, "single")[0]
+            unit.update(title=info["name"], origin="")
+            return {"results": [self.lib.add_unit(unit, info)]}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # ---------- 受付表 ----------
+
+    def post(self, path, body):
+        lib = self.lib
+        ids = [str(i) for i in body.get("ids", [])]
+        ok = {"ok": True}
+        if path == "import/begin":
+            return self.begin(body)
+        if path == "import/finish":
+            return self.finish(body)
+        if path == "import/plan":
+            return self.plan(body)
+        if path == "import/commit":
+            return self.commit(body)
+        if path == "import/pick":
+            picked, error = macos.pick("folder" if body.get("kind") == "folder" else "file")
+            return {"path": picked, "error": error}
+        if path == "items/update":
+            lib.update(ids, body)
+        elif path == "items/trash":
+            lib.trash(ids, bool(body.get("trashed", True)))
+        elif path == "items/purge":
+            return {"purged": lib.purge(ids)}
+        elif path == "items/stats":
+            lib.set_stats(str(body.get("id")), body.get("stats"))
+        elif path == "items/reveal":
+            r = lib.item(str(body.get("id")))
+            full = lib.file_path(r["package_id"], r["main"])
+            if not full:
+                raise ImportProblem("ライブラリの中にファイルが見つかりません。")
+            return {"shown": macos.reveal(full), "path": full}
+        elif path == "tags/rename":
+            lib.rename_tag(str(body.get("from", "")), str(body.get("to", "")))
+        elif path == "tags/delete":
+            lib.delete_tag(str(body.get("name", "")))
+        elif path == "shelves/add":
+            return {"id": lib.add_shelf(body.get("name", ""))}
+        elif path == "shelves/rename":
+            lib.rename_shelf(int(body["id"]), body.get("name", ""))
+        elif path == "shelves/delete":
+            lib.delete_shelf(int(body["id"]))
+        elif path == "searches/save":
+            lib.save_search(body.get("name", ""), body.get("query") or {})
+        elif path == "searches/delete":
+            lib.delete_search(int(body["id"]))
+        elif path == "polyhaven/enable":
+            lib.set_setting("polyhaven", "on" if body.get("on") else "")
+        elif path == "polyhaven/import":
+            return self.ph_import(body)
+        else:
+            return None
+        return ok
+
+
+def explain(e):
+    if isinstance(e, PermissionError):
+        return ("この場所を読む許可がありません。Macの「システム設定」→「プライバシーとセキュリティ」→"
+                "「ファイルとフォルダ」で、ターミナルに許可を出してください。")
+    if getattr(e, "errno", None) == 28:
+        return "ディスクの空きが足りません。"
+    return "ファイルを扱えませんでした: %s" % (e.strerror or e)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "KatachiDana"
+    sys_version = ""
+    app = None
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # ほかのサイトやほかの端末から操作されないための確認。
+    def allowed(self):
+        port = self.server.server_address[1]
+        hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+        if self.headers.get("Host", "") not in hosts:
+            return False
+        origin = self.headers.get("Origin")
+        if origin is not None and origin not in {"http://" + h for h in hosts}:
+            return False
+        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            return False
+        return self.command in ("GET", "HEAD") or self.headers.get("X-Katachi") == "1"
+
+    def reply(self, status, data=b"", ctype="application/json", headers=None):
+        if not isinstance(data, bytes):
+            data = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") or ctype.endswith("json") else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.common(headers or {"Cache-Control": "no-store"})
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def common(self, headers):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        for k, v in headers.items():
+            self.send_header(k, v)
+
+    def send_file(self, path, headers, ctype=None):
+        ctype = ctype or TYPES.get(os.path.splitext(path)[1].lower()) or mimetypes.guess_type(path)[0] or "application/octet-stream"
+        with open(path, "rb") as f:
+            self.send_response(200)
+            self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text/") else ""))
+            self.send_header("Content-Length", str(os.fstat(f.fileno()).st_size))
+            self.common(headers)
+            self.end_headers()
+            if self.command != "HEAD":
+                shutil.copyfileobj(f, self.wfile, 1024 * 1024)
+
+    def guard(self, work):
+        try:
+            if not self.allowed():
+                self.close_connection = True
+                return self.reply(403, {"error": "この画面からの操作だけを受け付けます。"})
+            work()
+        except ImportProblem as e:
+            self.close_connection = self.command != "GET"
+            self.reply(400, {"error": str(e)})
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+        except OSError as e:
+            self.close_connection = True
+            self.reply(400, {"error": explain(e)})
+        except Exception:
+            traceback.print_exc()
+            self.close_connection = True
+            self.reply(500, {"error": "アプリの中で問題が起きました。ターミナルの表示を確認してください。"})
+
+    def do_GET(self):
+        self.guard(self.get)
+
+    do_HEAD = do_GET
+
+    def get(self):
+        u = urlsplit(self.path)
+        path, q = unquote(u.path), {k: v[0] for k, v in parse_qs(u.query).items()}
+        lib = self.app.lib
+        if path == "/api/ping":
+            return self.reply(200, {"app": "katachi-dana", "version": __version__, "library": lib.root})
+        if path == "/api/state":
+            st = lib.state()
+            st.update(library=lib.root, version=__version__, mac=macos.IS_MAC)
+            return self.reply(200, st)
+        if path == "/api/export.csv":
+            return self.reply(200, lib.export_csv(), "text/csv", {"Content-Disposition": 'attachment; filename="katachi-dana.csv"'})
+        if path == "/api/export.json":
+            return self.reply(200, json.dumps(lib.state(), ensure_ascii=False, indent=1).encode("utf-8"), "application/json",
+                              {"Content-Disposition": 'attachment; filename="katachi-dana.json"'})
+        if path == "/api/polyhaven/search":
+            self.app.ph_ready()
+            return self.reply(200, polyhaven.search(q.get("q", "")))
+        if path == "/api/polyhaven/options":
+            self.app.ph_ready()
+            return self.reply(200, polyhaven.options(q.get("id", "")))
+        if path.startswith("/thumb/"):
+            name = path[7:]
+            full = os.path.join(lib.thumbs, name)
+            if name.isalnum() and os.path.isfile(full):
+                with open(full, "rb") as f:
+                    head = f.read(4)
+                kind = {b"\x89PNG": "image/png", b"RIFF": "image/webp"}.get(head, "image/jpeg")
+                return self.send_file(full, {"Cache-Control": "private, max-age=31536000, immutable"}, kind)
+            return self.reply(404)
+        if path.startswith("/files/"):
+            pid, _, rel = path[7:].partition("/")
+            full = lib.file_path(pid, rel)
+            if not full:
+                return self.reply(404, {"error": "ファイルがありません。"})
+            # 取り込んだファイルは他人が作ったもの。開いても何も動かない形で渡す。
+            return self.send_file(full, {"Content-Security-Policy": "sandbox; default-src 'none'", "Cache-Control": "private, max-age=3600"},
+                                  None if full.lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")) else "application/octet-stream")
+        rel = importer.safe_rel(path) if path != "/" else "index.html"
+        rel = rel or importer.safe_rel(path.lstrip("/"))
+        full = os.path.realpath(os.path.join(WEB, *(rel or "x").split("/")))
+        if full.startswith(os.path.realpath(WEB) + os.sep) and os.path.isfile(full):
+            return self.send_file(full, {"Cache-Control": "no-cache", "Content-Security-Policy": self.app.csp})
+        self.reply(404, {"error": "ありません。"})
+
+    def length(self, limit):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n < 0 or n > limit:
+            raise ImportProblem("大きすぎます。")
+        return n
+
+    def do_POST(self):
+        self.guard(self.post)
+
+    def post(self):
+        path = urlsplit(self.path).path
+        raw = self.rfile.read(self.length(MAX_JSON))
+        try:
+            body = json.loads(raw or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            raise ImportProblem("送られた内容を読めませんでした。")
+        if path == "/api/quit":
+            self.reply(200, {"ok": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
+        out = self.app.post(path[5:], body) if path.startswith("/api/") else None
+        self.reply(200 if out is not None else 404, out if out is not None else {"error": "ありません。"})
+
+    def do_PUT(self):
+        self.guard(self.put)
+
+    def put(self):
+        u = urlsplit(self.path)
+        parts = u.path.strip("/").split("/")
+        if parts[:2] == ["api", "upload"] and len(parts) == 3:
+            rel = parse_qs(u.query).get("path", [""])[0]
+            return self.reply(200, self.app.upload(parts[2], rel, self.rfile, self.length(importer.MAX_BYTES)))
+        if parts[:2] == ["api", "thumb"] and len(parts) == 3:
+            data = self.rfile.read(self.length(MAX_THUMB))
+            return self.reply(200, {"thumb": self.app.lib.set_thumb(parts[2], data)})
+        self.close_connection = True
+        self.reply(404, {"error": "ありません。"})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def make_server(library_path, port=0):
+    handler = type("BoundHandler", (Handler,), {"app": App(library_path)})
+    return Server(("127.0.0.1", port), handler)
+
+
+def running(port):
+    """同じアプリがもう動いていれば、その情報を返す。"""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open("http://127.0.0.1:%d/api/ping" % port, timeout=2) as r:
+            info = json.loads(r.read())
+            return info if info.get("app") == "katachi-dana" else None
+    except Exception:
+        return None
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="katachi-dana", description="手元の3Dモデルを整理するアプリ")
+    p.add_argument("--library", default=os.environ.get("KATACHI_LIBRARY", "~/KatachiLibrary"), help="ライブラリの場所(既定: ~/KatachiLibrary)")
+    p.add_argument("--port", type=int, default=PORT)
+    p.add_argument("--no-open", action="store_true", help="画面を自動で開かない")
+    a = p.parse_args(argv)
+    root = os.path.realpath(os.path.expanduser(a.library))
+    for port in range(a.port, a.port + 10):
+        info = running(port)
+        if info and info.get("library") == root:
+            print("もう動いているので、画面だけを開きます。")
+            if not a.no_open:
+                macos.open_window("http://127.0.0.1:%d/" % port)
+            return 0
+    server = None
+    for port in range(a.port, a.port + 10):
+        try:
+            # 先に受付口を確保する。だめならライブラリには触らない。
+            server = Server(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        print("使える受付口が見つかりません。--port で別の番号を指定してください。", file=sys.stderr)
+        return 1
+    Handler.app = App(root)
+    url = "http://127.0.0.1:%d/" % server.server_address[1]
+    print("カタチ棚 %s\n画面: %s\nライブラリ: %s\n終わるときは、画面の「終了」か、ここで Control + C を押してください。" % (__version__, url, root), flush=True)
+    if not a.no_open:
+        threading.Timer(0.5, macos.open_window, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    server.server_close()
+    Handler.app.lib.close()
+    return 0

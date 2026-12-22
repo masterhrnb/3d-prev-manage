@@ -1,0 +1,8 @@
+{
+  "name": "katachi-dana-screen-tests",
+  "private": true,
+  "type": "module",
+  "description": "画面側のテスト。アプリを使うだけなら必要ない。",
+  "scripts": { "test": "node --import ./hook.mjs --test --test-concurrency=4 *.test.mjs" },
+  "devDependencies": { "gl": "10.0.0-rc.3", "jsdom": "31.3.0", "pngjs": "7.0.0" }
+}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>カタチ棚</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.js"}}</script>
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header id="top">
+  <a class="brand" href="./" aria-label="カタチ棚 最初の画面"><img src="icon.svg" alt="" width="26" height="26"><span>カタチ棚</span></a>
+  <div class="search">
+    <input id="text" type="search" placeholder="名前・タグ・メモで探す" aria-label="探す言葉" autocomplete="off" list="tag-words">
+    <select id="scope" aria-label="探す場所"></select>
+    <datalist id="tag-words"></datalist>
+  </div>
+  <button id="narrow" aria-expanded="false" aria-controls="filters">絞り込み</button>
+  <button id="add" class="primary">取り込む</button>
+</header>
+<div id="body">
+  <nav id="rail" aria-label="棚とタグ"></nav>
+  <main>
+    <section id="filters" hidden aria-label="絞り込みの条件"></section>
+    <div id="bar">
+      <div id="summary"></div>
+      <div class="row">
+        <label class="inline">並び順 <select id="sort"></select></label>
+        <label class="inline">大きさ <input id="zoom" type="range" min="110" max="320" step="10"></label>
+      </div>
+    </div>
+    <div id="shelf" role="list"></div>
+    <div id="more"></div>
+    <div id="empty" hidden></div>
+  </main>
+</div>
+<div id="picked" hidden role="region" aria-label="選んだモデルの操作"></div>
+<div id="detail" hidden role="dialog" aria-modal="true" aria-label="モデルの表示"></div>
+<div id="drop" hidden><p>ここで離すと取り込みます</p></div>
+<div id="work" hidden role="status"></div>
+<div id="toast" hidden role="status"></div>
+<datalist id="all-tags"></datalist>
+</body>
+</html>

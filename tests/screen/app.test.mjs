@@ -1,0 +1,190 @@
+// 画面の操作を、本物のサーバーにつないで最初から最後まで試す。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { after, before, test } from 'node:test';
+import { headlessRenderer, installDom, patchImages, startServer, until, writeSamples } from './kit.mjs';
+
+let server, app, $, w;
+const text = el => el.textContent.replace(/\s+/g, ' ').trim();
+const button = (label, scope = document) => [...scope.querySelectorAll('button')].find(b => text(b).startsWith(label));
+const click = (label, scope) => { const b = typeof label === 'string' ? button(label, scope) : label; assert.ok(b, `ボタンがある: ${label}`); assert.ok(!b.disabled, '押せる'); b.click(); };
+const type = (el, value, key) => { el.focus(); el.value = value; el.dispatchEvent(new w.Event('input', { bubbles: true })); if (key) el.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true })); else el.dispatchEvent(new w.Event('change', { bubbles: true })); };
+const cards = () => [...$('shelf').querySelectorAll('.name')].map(text);
+const dump = name => { const out = path.join(import.meta.dirname, '../out/html'); fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, name + '.html'), '<!doctype html>' + document.documentElement.outerHTML); };
+const save = async (name, url) => { const r = await fetch(url); fs.mkdirSync(path.join(import.meta.dirname, '../out/html/thumb'), { recursive: true }); fs.writeFileSync(path.join(import.meta.dirname, '../out/html/thumb', name), Buffer.from(await r.arrayBuffer())); };
+
+before(async () => {
+  server = await startServer();
+  w = installDom(server.base).window;
+  $ = id => document.getElementById(id);
+  const THREE = await import('three');
+  await patchImages(THREE);
+  writeSamples(path.join(server.tmp, 'Downloads'));
+  const { App } = await import('../../web/js/main.js');
+  app = new App({ makeStage: (Stage, canvas, options = {}) => { const s = new Stage(canvas, { ...options, controls: false, makeRenderer: () => headlessRenderer(THREE) }); s.controls = { autoRotate: false, update() {}, dispose() {}, target: new THREE.Vector3() }; return s; } });
+  await app.init();
+});
+after(() => { app?.detail.leave(); server?.stop(); setTimeout(() => process.exit(), 300); });
+
+test('空の棚から、場所を指定して取り込む', async () => {
+  assert.match(text($('empty')), /棚はまだ空です/);
+  dump('empty');
+  click('取り込む', $('top'));
+  const box = document.querySelector('dialog');
+  dump('import');
+  box.querySelector('input[type=text]').value = path.join(server.tmp, 'Downloads');
+  click('調べる', box);
+  await until(() => box.querySelector('.list'), '一覧');
+  assert.equal(box.querySelectorAll('.list li').length, 17);
+  dump('plan');
+  click('すべて外す', box);
+  assert.ok(button('取り込む', box).disabled);
+  click('すべて選ぶ', box);
+  click('取り込む', box);
+  await until(() => /件を取り込みました/.test(text(box)), '取り込み');
+  dump('done');
+  assert.match(text(box.querySelector('h2')), /^17件/);
+  type([...box.querySelectorAll('input')].find(i => i.getAttribute('list')), '見本、箱');
+  click('保存して閉じる', box);
+  await until(() => app.data.items.every(i => i.tags.length === 2), 'タグ');
+  assert.equal(document.querySelector('dialog'), null);
+});
+
+test('見本画像が自動でそろう', async () => {
+  await until(() => app.data.items.every(i => i.thumb || i.stats.failed), '見本画像', 25000);
+  assert.deepEqual(app.data.items.filter(i => i.stats.failed).map(i => i.name + i.stats.failed), []);
+  assert.equal($('shelf').querySelectorAll('img').length, 17);
+  for (const i of app.data.items) await save(i.id, `/thumb/${i.id}`);
+  dump('shelf');
+});
+
+test('タグと言葉で探す', async () => {
+  type($('text'), 'glb');
+  await until(() => cards().length === 1, '検索');
+  assert.deepEqual(cards(), ['glb-box']);
+  assert.match(text($('summary')), /^1件/);
+  type($('text'), 'どこにもない');
+  await until(() => !$('empty').hidden, '空');
+  click('条件を消す', $('empty'));
+  assert.equal(cards().length, 17);
+  click('絞り込み');
+  click('STL', $('filters'));
+  assert.deepEqual(cards(), ['stl-box']);
+  dump('filters');
+  click('この条件を保存');
+  const ask = document.querySelector('dialog.ask');
+  ask.querySelector('input').value = '印刷用';
+  ask.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => app.data.searches.length === 1, '保存');
+  app.reset();
+  click('印刷用', $('rail'));
+  assert.deepEqual(cards(), ['stl-box']);
+  app.reset(); $('filters').hidden = true;
+});
+
+test('大きく見て、情報を付ける', async () => {
+  app.detail.open(app.data.items.find(i => i.name === 'glb-box'));
+  await until(() => app.detail.tools.children.length > 3, '3Dの表示');
+  const sheet = app.detail.sheet;
+  assert.match(text(sheet), /面\(三角形\)12/);
+  assert.match(text(app.detail.tools), /回る\(2秒\)/);
+  click(sheet.querySelector('[aria-label="評価 4"]'));
+  await until(() => app.detail.item.rating === 4, '評価');
+  type(sheet.querySelector('[data-key=tag]'), '木製, 家具', 'Enter');
+  await until(() => app.detail.item.tags.length === 4, 'タグ');
+  assert.equal(document.activeElement.dataset.key, 'tag', '続けて入力できる');
+  // 作者を決めた直後に次の欄へ書き始めても、書きかけが残る
+  type(sheet.querySelector('[data-key=author]'), '見本 太郎');
+  const url = sheet.querySelector('[data-key=source_url]');
+  url.focus(); url.value = 'https://example.com/box';
+  await until(() => app.detail.item.author === '見本 太郎', '作者');
+  await until(() => sheet.querySelector('[data-key=source_url]') !== url, '描き直し');
+  assert.equal(sheet.querySelector('[data-key=source_url]').value, 'https://example.com/box');
+  type(sheet.querySelector('[data-key=source_url]'), 'https://example.com/box');
+  await until(() => app.detail.item.source_url, '入手元');
+  const lic = [...sheet.querySelectorAll('select')][0];
+  lic.value = 'cc-by'; lic.dispatchEvent(new w.Event('change'));
+  await until(() => app.detail.item.license === 'cc-by', 'ライセンス');
+  assert.match(text(sheet), /商用利用: 使える \/ 作者名の表示: 必要/);
+  click('作者名の表記をコピー', sheet);
+  await until(() => globalThis.copied, 'コピー');
+  assert.equal(globalThis.copied, '「glb-box」 / 作者: 見本 太郎 / 入手元: https://example.com/box / ライセンス: CC BY(表示)');
+  const before = app.detail.item.thumb;
+  click('正面', app.detail.tools);
+  click('この向きを見本画像にする', app.detail.tools);
+  await until(() => app.detail.item.thumb !== before, '見本画像');
+  await save('detail', `/thumb/${app.detail.item.id}`);
+  dump('detail');
+  dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  await until(() => app.detail.item.name !== 'glb-box', '次へ');
+  await until(() => app.detail.tools.children.length > 3, '次の表示');
+  dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }));
+  assert.ok($('detail').hidden);
+});
+
+test('まとめて選んで、棚とごみ箱へ', async () => {
+  const pick = n => $('shelf').querySelectorAll('.pick')[n];
+  pick(0).click(); pick(1).click();
+  assert.match(text($('picked')), /^2件/);
+  dump('picked');
+  const add = $('picked').querySelector('select[aria-label="棚に入れる"]');
+  add.value = 'new'; add.dispatchEvent(new w.Event('change'));
+  const ask = await until(() => document.querySelector('dialog.ask'), '名前');
+  ask.querySelector('input').value = 'ゲーム用';
+  ask.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => app.data.items.filter(i => i.shelves.length).length === 2, '棚');
+  click('ゲーム用', $('rail'));
+  assert.equal(cards().length, 2);
+  $('shelf').querySelector('.pick').click();
+  click('ごみ箱へ', $('picked'));
+  await until(() => cards().length === 1, 'ごみ箱');
+  click('元に戻す', $('toast'));
+  await until(() => cards().length === 2, '元に戻す');
+  $('shelf').querySelector('.pick').click();
+  click('ごみ箱へ', $('picked'));
+  await until(() => cards().length === 1, 'もう一度');
+  click('ごみ箱', $('rail'));
+  click('ごみ箱を空にする');
+  const sure = document.querySelector('dialog.ask');
+  assert.match(text(sure), /元に戻せません/);
+  click('やめる', sure);
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(app.data.items.length, 17, 'やめたら消えない');
+  click('ごみ箱を空にする');
+  document.querySelector('dialog.ask form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => app.data.items.length === 16, '完全に消す');
+  assert.equal(fs.readdirSync(path.join(server.tmp, 'Downloads')).length, 17, '元のファイルは残る');
+  app.go('all');
+});
+
+test('名前に何が書かれていても動かない', async () => {
+  const bad = '<img src=x onerror="globalThis.hacked=1">';
+  const item = app.data.items[0];
+  await app.act('items/update', { ids: [item.id], set: { name: bad }, add_tags: [bad] });
+  assert.ok(cards().includes(bad));
+  assert.equal(document.querySelector('img[src=x]'), null);
+});
+
+test('ブラウザーから送る', async () => {
+  const { readDrop } = await import('../../web/js/importing.js');
+  const file = (name, data) => ({ isFile: true, name, file: ok => ok(new Blob([data])) });
+  const folder = (name, kids) => ({ isFile: false, name, createReader: () => { const parts = [kids, []]; return { readEntries: ok => ok(parts.shift()) }; } });
+  const zip = fs.readFileSync(path.join(server.tmp, 'Downloads/stl/stl-box.stl'));
+  zip[84] ^= 1; // 少しだけ形の違うファイルにする
+  const got = await readDrop({ items: [{ webkitGetAsEntry: () => folder('落とした箱', [file('new.stl', zip), file('.DS_Store', 'x'), file('memo.docx', 'x')]) }] });
+  assert.deepEqual(got.map(x => x.path), ['落とした箱/new.stl']);
+  app.importing.send(got);
+  await until(() => /1件を取り込みました/.test(document.querySelector('dialog')?.textContent ?? ''), '取り込み');
+  assert.ok(app.data.items.some(i => i.name === 'new'));
+  app.importing.close();
+});
+
+test('Poly Havenは、同意するまでつながない', async () => {
+  app.importing.open();
+  click('Poly Haven を探す', document.querySelector('dialog'));
+  assert.match(text(document.querySelector('dialog')), /利用規約に同意したことになります/);
+  dump('polyhaven');
+  assert.equal(app.data.settings.polyhaven, undefined);
+  app.importing.close();
+});

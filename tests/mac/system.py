@@ -73,6 +73,13 @@ class TestMac(unittest.TestCase):
             r = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(self.tmp, "x.scpt"), "-e", text % what], capture_output=True, timeout=60)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_look(self):
+        # 写っているものを当てるところまでは求めず、答えが返ることだけを確かめる。
+        S.write(self.tmp, {"a.png": S.png(256, 256)})
+        got = macos.look(os.path.join(self.tmp, "a.png"))
+        print("画像認識", got)
+        self.assertIsInstance(got, list)
+
     def test_start_command(self):
         p = subprocess.Popen([os.path.join(HERE, "start.command"), "--no-open", "--port", "47911", "--library", os.path.join(self.tmp, "lib")], cwd="/")
         try:

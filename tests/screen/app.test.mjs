@@ -323,12 +323,33 @@ test('情報ごと持ち出して、別のライブラリへ入れる', async ()
 test('名前から分かるタグを、まとめて付ける', async () => {
   const item = app.data.items.find(i => i.name === 'Wooden Crate');
   app.picked.add(item.id); app.draw();
-  click('名前からタグを付ける', $('picked'));
+  click('タグの候補を付ける', $('picked'));
   const ask = await until(() => document.querySelector('dialog.ask'), '確認');
   assert.match(text(ask), /Wooden Crate: .*木製/);
   ask.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
   await until(() => app.byId(item.id).tags.includes('木製'), 'タグ');
   app.picked.clear(); app.draw();
+});
+
+test('見本画像に写っているものを、裏で調べておく', async () => {
+  const real = globalThis.fetch, t = app.thumbs;
+  t.paint = async () => new Blob(['x']); t.looks = true;
+  globalThis.fetch = (u, o) => (String(u.url ?? u).includes('/api/look') ? Promise.resolve(new Response(JSON.stringify({ labels: [['chair', 0.9]] }))) : real(u, o));
+  try {
+    t.sync(app.data.items);
+    await until(() => app.data.items.filter(i => i.thumb && !i.trashed_at).every(i => i.stats.seen) && !t.busy, '画像認識');
+    await app.reload();
+    const item = app.data.items.find(i => i.thumb && !i.trashed_at);
+    assert.deepEqual(item.stats.seen, [['chair', 0.9]]);
+    assert.ok(item.stats.shape !== undefined, 'ほかの記録は残る');
+    const before = item.stats;
+    app.detail.open(item);
+    assert.match(text(app.detail.sheet), /＋椅子/);
+    await until(() => app.detail.tools.children.length > 3, '3Dの表示');
+    await until(() => app.byId(item.id).stats !== before, '記録');
+    assert.deepEqual(app.byId(item.id).stats.seen, [['chair', 0.9]], '開き直しても残る');
+    app.detail.close();
+  } finally { globalThis.fetch = real; t.looks = false; }
 });
 
 test('狭い画面でも、棚とタグを開ける', () => {

@@ -1,4 +1,5 @@
 """Macでだけ動く小さな補助。ほかの環境では何もしない。"""
+import json
 import os
 import plistlib
 import shutil
@@ -78,3 +79,18 @@ def open_window(url):
                     break
     import webbrowser
     webbrowser.open(url)
+
+
+def look(path, run=subprocess.run):
+    """画像に何が写っているか。[[英語の名前, 確かさ], ...]。使えない環境では None。"""
+    if not IS_MAC and run is subprocess.run:
+        return None
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "look.js")
+    try:
+        r = run(["/usr/bin/osascript", "-l", "JavaScript", script, path], capture_output=True, timeout=60)
+        got = json.loads(r.stdout.decode("utf-8")) if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(got, list):
+        return None
+    return [[str(x[0])[:60], float(x[1])] for x in got if isinstance(x, list) and len(x) == 2][:10]

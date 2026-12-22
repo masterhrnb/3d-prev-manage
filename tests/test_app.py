@@ -237,6 +237,12 @@ class TestImport(Base):
         bad = lambda *a, **k: SimpleNamespace(returncode=0, stdout=b"zz")
         self.assertEqual(macos.where_from("/x", run=bad), ("", ""))
 
+    def test_look(self):
+        says = lambda text, code=0: lambda *a, **k: SimpleNamespace(returncode=code, stdout=text.encode())
+        self.assertEqual(macos.look("/x", run=says('[["chair", 0.9], ["wood", 0.2]]')), [["chair", 0.9], ["wood", 0.2]])
+        for bad in (says('"使えません"'), says("", 1), says("{")):
+            self.assertIsNone(macos.look("/x", run=bad))
+
 
 def has_libarchive():
     try:

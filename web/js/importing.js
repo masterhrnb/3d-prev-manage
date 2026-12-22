@@ -3,7 +3,7 @@ import { $, fill, h, isEnter, toast } from './dom.js';
 import { get, post, upload } from './api.js';
 import { bytes, worthSending } from './formats.js';
 import { splitTags } from './detail.js';
-import { fromWords } from './suggest.js';
+import { fromSeen, fromWords } from './suggest.js';
 
 /** 落とされたものを [{path, file}] にする。フォルダは中まで見る。 */
 export async function readDrop(transfer) {
@@ -183,7 +183,7 @@ export class Importing {
         h('h3', {}, '今回の分にまとめて付ける'),
         lacking > 0 && h('p', { class: 'notice' }, `${lacking}件はライセンスを読み取れませんでした。配布ページを見て選んでおくと、あとで困りません。`),
         field('tags', 'タグ(「、」で区切る)'),
-        items.some(i => fromWords(i).length) && h('div', { class: 'row' }, h('button', { type: 'button', onclick: async e => { e.target.disabled = true; await this.app.tagByName(items); } }, '名前から分かるタグを付ける')),
+        items.some(i => fromWords(i).length || fromSeen(i).length) && h('div', { class: 'row' }, h('button', { type: 'button', onclick: async e => { e.target.disabled = true; await this.app.tagByName(items); } }, 'タグの候補を付ける')),
         h('label', { class: 'field' }, h('span', {}, 'ライセンス'), h('select', { onchange: e => { v.license = e.target.value; } }, h('option', { value: '' }, '変えない'), this.app.data.licenses.filter(x => x.id).map(x => h('option', { value: x.id }, x.label)))),
         field('author', '作者(空なら変えない)'), field('source_url', '入手元のアドレス(空なら変えない)', 'url')],
       this.footer(h('button', { onclick: () => this.start() }, '続けて取り込む'), h('button', { class: 'primary', onclick: save }, added.length ? '保存して閉じる' : '閉じる')));

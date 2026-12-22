@@ -73,8 +73,9 @@ _aes = None
 
 
 def decrypt(key, iv, data):
-    """AES-CBC。dataの長さは16の倍数。"""
+    """AES-CBC。途中で切れたファイルの、16に満たない端数は捨てる(Macの部品は、端数があると止まる)。"""
     global _aes
+    data = data[:len(data) & ~15]
     _aes = _aes or _Aes()
     return _aes.run(key, iv, data) if data else b""
 
@@ -365,7 +366,7 @@ def _rar3(paths, password, need):
                 crc, kind, flags, length = struct.unpack("<HBHH", head[:7])
                 if key:
                     total = (length + 15) & ~15
-                    if length < 7:
+                    if length < 7 or at + 8 + total > size:
                         raise Problem(WRONG_OR_BROKEN, "wrong")
                     head += decrypt(key, first, f.read(total - 16)) if total > 16 else b""
                     at += 8 + total

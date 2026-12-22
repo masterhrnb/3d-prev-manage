@@ -192,7 +192,7 @@ def main(kind):
         except AssertionError:
             raise AssertionError("画像 %d件 / %s / 作業: %s" % (b.run("return document.querySelectorAll('#shelf img').length"),
                 sorted({"%s: %s" % (i["name"], i["stats"].get("failed", "結果なし")) for i in state() if not i["thumb"]}), b.run("return document.querySelector('#work').textContent")))
-        b.until("document.querySelector('#work').hidden", "作業の終わり")
+        b.until("document.querySelector('#work').hidden", "作業の終わり", 240)
         b.shot("shelf-%d" % count)
 
     def details(only=None, shots=("glb-box", "ply-points", "gltf-box")):
@@ -241,7 +241,8 @@ def main(kind):
                 shutil.copyfileobj(r, f)
         take(os.path.join(tmp, "packed"), len(names))
         finish(len(names))
-        b.until("document.querySelectorAll('#shelf .blank').length === 0 && document.querySelector('#work').hidden", "見本画像", 120)
+        b.until("document.querySelectorAll('#shelf .blank').length === 0 && document.querySelector('#work').hidden", "見本画像", 180)
+        print("画像認識", {i["name"]: i["stats"].get("seen") for i in state() if i["name"] in names}, flush=True)
         failed = {i["name"]: i["stats"] for i in state() if i["name"] in names and (i["stats"].get("failed") or not i["stats"].get("triangles") or not i["stats"].get("textures"))}
         if failed:
             raise AssertionError(str(failed)[:300])

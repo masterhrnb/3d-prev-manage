@@ -96,6 +96,7 @@ export class Detail {
       this.drawTools();
       stage.start(this.state, () => { if (this.state.playing && this.scrub) this.scrub.value = stage.time; });
       stats.shape ??= null;
+      stats.seen = item.stats.seen;
       await post('items/stats', { id: item.id, stats });
       const change = { stats };
       if (!item.thumb) change.thumb = await saveThumb(stage, item);

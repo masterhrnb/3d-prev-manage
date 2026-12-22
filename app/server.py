@@ -7,6 +7,7 @@ import re
 import shutil
 import socketserver
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -332,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"app": "katachi-dana", "version": __version__, "library": lib.root})
         if path == "/api/state":
             st = lib.state()
-            st.update(library=lib.root, version=__version__, mac=macos.IS_MAC, can_convert=convert.available())
+            st.update(library=lib.root, version=__version__, mac=macos.IS_MAC, can_look=macos.IS_MAC, can_convert=convert.available())
             return self.reply(200, st)
         if path == "/api/export.csv":
             return self.reply(200, lib.export_csv(), "text/csv", {"Content-Disposition": 'attachment; filename="katachi-dana.csv"'})
@@ -419,6 +420,13 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:2] == ["api", "thumb"] and len(parts) == 3:
             data = self.rfile.read(self.length(MAX_THUMB))
             return self.reply(200, {"thumb": self.app.lib.set_thumb(parts[2], data)})
+        if parts == ["api", "look"]:
+            data = self.rfile.read(self.length(MAX_THUMB))
+            with tempfile.TemporaryDirectory() as tmp:
+                name = os.path.join(tmp, "look.jpg")
+                with open(name, "wb") as f:
+                    f.write(data)
+                return self.reply(200, {"labels": macos.look(name) if data[:3] == b"\xff\xd8\xff" else None})
         self.close_connection = True
         self.reply(404, {"error": "ありません。"})
 

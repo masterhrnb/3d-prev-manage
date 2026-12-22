@@ -110,11 +110,14 @@ test('形の特徴: 向きや大きさ、形式が違っても同じ形と分か
 });
 
 test('タグの候補を、名前・使っているタグ・似た形から出す', async () => {
-  const { fromWords, suggestTags } = await import('../../web/js/suggest.js');
+  const { fromSeen, fromWords, suggestTags } = await import('../../web/js/suggest.js');
   const make = (id, x) => ({ id, name: id, package_title: '', main: '', note: '', source_url: '', tags: [], trashed_at: null, stats: {}, ...x });
   assert.ok(['椅子', '木製', 'ローポリ'].every(t => fromWords(make('LowPoly_WoodenChair02')).includes(t)));
   assert.ok(fromWords(make('model', { source_url: 'https://example.com/3d-models/vintage-cars-7f3a' })).includes('車'));
   assert.deepEqual(fromWords(make('scene_final')), []);
+  const photo = make('model7', { stats: { seen: [['office_chair', 0.8], ['wood_processed', 0.3], ['zebra_print', 0.9]] } });
+  assert.deepEqual(fromSeen(photo).slice(0, 2), ['椅子', '家具']);
+  assert.ok(suggestTags(photo, [photo], []).includes('木製'));
   const items2 = [make('a', { tags: ['お城', '石造り'] }), make('b', { tags: ['お城', '石造り'] }), make('c', { tags: ['お城'] }), make('お城の門')];
   assert.deepEqual(suggestTags(items2[2], items2, ['お城', '石造り']), ['石造り'], 'いつも一緒のタグ');
   assert.equal(suggestTags(items2[3], items2, ['お城', '石造り'])[0], 'お城', '名前に入っているタグ');

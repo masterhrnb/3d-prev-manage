@@ -14,4 +14,5 @@ async function call(method, url, body, type) {
 export const get = path => call('GET', '/api/' + path);
 export const post = (path, body = {}) => call('POST', '/api/' + path, JSON.stringify(body), 'application/json');
 export const putThumb = (id, blob) => call('PUT', '/api/thumb/' + id, blob);
+export const look = blob => call('PUT', '/api/look', blob);
 export const upload = (session, path, file) => call('PUT', `/api/upload/${session}?path=${encodeURIComponent(path)}`, file);

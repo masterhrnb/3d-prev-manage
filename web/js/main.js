@@ -4,7 +4,7 @@ import { bytes, canPreview, count } from './formats.js';
 import { creditText, EMPTY, filterItems, isFiltered, SCOPES, shelfList, shelfTree, sortItems, sortLike, SORTS, sortTwins, tagCounts } from './query.js';
 import { Detail, splitTags } from './detail.js';
 import { Importing, watchDrops } from './importing.js';
-import { fromWords } from './suggest.js';
+import { fromSeen, fromWords } from './suggest.js';
 import { Thumbs } from './thumbs.js';
 
 const PAGE = 240;
@@ -79,6 +79,7 @@ export class App {
   async reload() {
     this.data = await get('state');
     for (const id of this.picked) if (!this.byId(id)) this.picked.delete(id);
+    this.thumbs.looks = this.thumbs.looks || Boolean(this.data.can_look) && !this.ready;
     if (this.ready) this.thumbs.sync(this.data.items);
     if (!this.detail.isOpen) this.draw();
   }
@@ -322,7 +323,7 @@ export class App {
       h('select', { 'aria-label': 'ライセンスを付ける', onchange: e => update({ set: { license: e.target.value } }, 'ライセンスを付けました。') }, h('option', { value: '', disabled: true, selected: true }, 'ライセンス'), this.data.licenses.filter(x => x.id).map(x => h('option', { value: x.id }, x.label))),
       h('button', { onclick: () => this.copy(creditText(items, this.data.licenses), '作者名の表記をコピーしました。') }, '作者名の表記をコピー'),
       ids.length >= 2 && ids.length <= 4 && items.every(canPreview) && h('button', { onclick: async () => { const { openCompare } = await import('./compare.js'); openCompare(this, items); } }, '並べて比べる'),
-      h('button', { onclick: () => this.tagByName(items) }, '名前からタグを付ける'),
+      h('button', { onclick: () => this.tagByName(items) }, 'タグの候補を付ける'),
       items.some(canPreview) && h('button', { onclick: () => this.output(items.filter(canPreview)) }, '別の形式で書き出す'),
       h('button', { onclick: () => this.carry(ids) }, '情報ごと持ち出す'),
       h('button', { onclick: () => this.trash(ids, true) }, 'ごみ箱へ'), clear);
@@ -330,10 +331,10 @@ export class App {
 
   async output(items) { const { openOutput } = await import('./output.js'); return openOutput(items); }
 
-  /** 名前の英単語から分かるタグを、1件ずつに付ける。 */
+  /** 名前の英単語と、見本画像から分かるタグを、1件ずつに付ける。 */
   async tagByName(items) {
-    const plan = items.map(i => ({ i, tags: fromWords(i).filter(t => !i.tags.includes(t)).slice(0, 5) })).filter(x => x.tags.length);
-    if (!plan.length) { toast('名前から分かるタグは、見つかりませんでした。'); return; }
+    const plan = items.map(i => ({ i, tags: [...new Set([...fromWords(i), ...fromSeen(i)])].filter(t => !i.tags.includes(t)).slice(0, 5) })).filter(x => x.tags.length);
+    if (!plan.length) { toast('名前や見本画像から分かるタグは、見つかりませんでした。'); return; }
     if (!await ask({ title: `${plan.length}件にタグを付けますか`, text: plan.slice(0, 6).map(x => `${x.i.name}: ${x.tags.join('、')}`).join(' / ') + (plan.length > 6 ? ' ほか' : ''), ok: '付ける' })) return;
     try {
       for (const x of plan) await post('items/update', { ids: [x.i.id], add_tags: x.tags });

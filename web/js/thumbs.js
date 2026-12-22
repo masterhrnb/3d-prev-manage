@@ -1,13 +1,13 @@
 // 登録したモデルの見本画像を、裏で1つずつ作る。
-import { post, putThumb } from './api.js';
+import { look, post, putThumb } from './api.js';
 import { bytes, canPreview } from './formats.js';
 
 const LIMIT = 200e6; // これより大きいものは、開いたときに作る
 const TRYING = 'katachi-trying';
 
 export class Thumbs {
-  constructor({ onDone, onState, makeStage }) {
-    Object.assign(this, { onDone, onState, makeStage, queue: [], busy: false, paused: false, tried: new Set() });
+  constructor({ onDone, onState, makeStage, paint = flat }) {
+    Object.assign(this, { onDone, onState, makeStage, paint, items: [], looks: false, queue: [], busy: false, paused: false, tried: new Set(), looked: new Set() });
   }
 
   /** 前回、表示の途中で画面ごと止まったモデルがあれば、その番号を返す。 */
@@ -21,6 +21,7 @@ export class Thumbs {
   static leave() { localStorage.removeItem(TRYING); }
 
   sync(items) {
+    this.items = items;
     const want = items.filter(i => !i.trashed_at && (!i.thumb || i.stats.triangles > 0 && i.stats.shape === undefined) && !i.stats.failed && canPreview(i) && i.size <= LIMIT && !this.tried.has(i.id));
     this.queue = want;
     this.run();
@@ -40,7 +41,7 @@ export class Thumbs {
           stage ??= this.makeStage();
           const stats = await stage.show(item);
           // 前の版で登録したものは、形の特徴だけを調べて、見本画像はそのまま残す。
-          const change = { stats: { ...stats, shape: stats.shape ?? null } };
+          const change = { stats: { ...stats, shape: stats.shape ?? null, seen: item.stats.seen } };
           if (!item.thumb) change.thumb = await saveThumb(stage, item);
           await post('items/stats', { id: item.id, stats: change.stats });
           this.onDone(item.id, change);
@@ -54,6 +55,7 @@ export class Thumbs {
         localStorage.removeItem(TRYING);
         stage?.clear();
       }
+      if (!note) await this.lookAll();
     } finally {
       stage?.dispose();
       this.busy = false;
@@ -63,8 +65,38 @@ export class Thumbs {
     return made;
   }
 
+  /** 見本画像に何が写っているかを、このMacの画像認識に聞いておく。タグの候補に使う。 */
+  async lookAll() {
+    const want = () => this.items.filter(i => !i.trashed_at && i.thumb && i.stats.seen === undefined && !this.looked.has(i.id));
+    for (let list = want(); this.looks && !this.paused && !this.queue.length && list.length; list = want()) {
+      const item = list[0];
+      this.looked.add(item.id);
+      this.onState(`何のモデルかを、このMacの中で調べています(残り ${list.length})`);
+      try {
+        const { labels } = await look(await this.paint(`/thumb/${item.id}?v=${item.thumb}`));
+        if (!labels) { this.looks = false; break; }
+        const stats = { ...item.stats, seen: labels };
+        await post('items/stats', { id: item.id, stats });
+        this.onDone(item.id, { stats });
+      } catch { /* 候補が減るだけなので、先へ進む */ }
+    }
+  }
+
   pause() { this.paused = true; }
   resume() { this.paused = false; this.run(); }
+}
+
+/** 透き通った見本画像を、明るい板の上に置いた写真にする。 */
+async function flat(url) {
+  const image = new Image(), c = document.createElement('canvas');
+  image.src = url;
+  await image.decode();
+  c.width = c.height = 512;
+  const g = c.getContext('2d'), k = 512 / Math.max(image.naturalWidth, image.naturalHeight);
+  g.fillStyle = '#f2efe8';
+  g.fillRect(0, 0, 512, 512);
+  g.drawImage(image, (512 - image.naturalWidth * k) / 2, (512 - image.naturalHeight * k) / 2, image.naturalWidth * k, image.naturalHeight * k);
+  return new Promise((ok, no) => { c.toBlob(b => (b ? ok(b) : no(new Error())), 'image/jpeg', 0.9); });
 }
 
 export async function saveThumb(stage, item) {

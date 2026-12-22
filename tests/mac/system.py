@@ -1,0 +1,98 @@
+"""Macでしか確かめられない部分。GitHubの試験用のMacで動かす(手元で動かしても、作業場所の外は変えない)。
+
+    python3 -m tests.mac.system
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+
+from app import importer, macos, unlock, unpack
+from app.library import Library
+from tests import samples as S
+
+HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def wait_for(port, limit=30):
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/api/state" % port, timeout=2) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except OSError:
+            time.sleep(0.2)
+    raise AssertionError("起動しませんでした")
+
+
+def quit_app(port):
+    urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%d/api/quit" % port, b"{}", {"X-Katachi": "1"}), timeout=5).read()
+
+
+class TestMac(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_parts_of_the_system(self):
+        lib = unpack.load()
+        print("libarchive", lib.archive_version_number())
+        self.assertEqual(unlock._Aes().run.__name__, "_apple")
+
+    def test_where_from(self):
+        path = os.path.join(self.tmp, "椅子.stl")
+        S.write(self.tmp, {"椅子.stl": S.stl()})
+        data = plistlib.dumps(["https://cdn.example.com/chair.stl?token=1", "https://example.com/chair"], fmt=plistlib.FMT_BINARY)
+        subprocess.run(["/usr/bin/xattr", "-wx", "com.apple.metadata:kMDItemWhereFroms", data.hex(), path], check=True)
+        self.assertEqual(macos.where_from(path), ("https://example.com/chair", "https://cdn.example.com/chair.stl"))
+        lib = Library(os.path.join(self.tmp, "lib"))
+        self.addCleanup(lib.close)
+        lib.add_unit(importer.plan(path)[0])
+        self.assertEqual(lib.state()["items"][0]["source_url"], "https://example.com/chair")
+
+    def test_copy(self):
+        S.write(self.tmp, {"a.stl": S.stl()})
+        a, b = os.path.join(self.tmp, "a.stl"), os.path.join(self.tmp, "箱 b.stl")
+        self.assertEqual(subprocess.run(["/bin/cp", "-c", a, b]).returncode, 0, "容量を増やさない複製")
+        os.remove(b)
+        macos.copy_file(a, b)
+        with open(b, "rb") as f:
+            self.assertEqual(f.read(), S.stl())
+
+    def test_scripts_for_the_picker(self):
+        with open(os.path.join(HERE, "app", "macos.py"), encoding="utf-8") as f:
+            text = re.search(r"script = '(.+?)' % what", f.read()).group(1)
+        for what in ("choose folder", "choose file"):
+            r = subprocess.run(["/usr/bin/osacompile", "-o", os.path.join(self.tmp, "x.scpt"), "-e", text % what], capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_start_command(self):
+        p = subprocess.Popen([os.path.join(HERE, "start.command"), "--no-open", "--port", "47911", "--library", os.path.join(self.tmp, "lib")], cwd="/")
+        try:
+            self.assertTrue(wait_for(47911)["mac"])
+            quit_app(47911)
+            self.assertEqual(p.wait(10), 0)
+        finally:
+            p.poll() is None and p.kill()
+
+    @unittest.skipUnless(os.environ.get("CI"), "本番のライブラリを使うので、試験用のMacでだけ")
+    def test_app_bundle(self):
+        subprocess.run([os.path.join(HERE, "scripts", "make-app.sh")], check=True)
+        app = os.path.join(HERE, "カタチ棚.app")
+        subprocess.run(["/usr/bin/plutil", "-lint", os.path.join(app, "Contents", "Info.plist")], check=True)
+        subprocess.run(["/usr/bin/open", app], check=True)
+        self.assertEqual(wait_for(47830)["items"], [])
+        quit_app(47830)
+
+
+if __name__ == "__main__":
+    if sys.platform != "darwin":
+        sys.exit("Macでだけ動きます。")
+    unittest.main(verbosity=2)

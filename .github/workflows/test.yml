@@ -1,0 +1,61 @@
+# 変更を送るたびに、本物のMacとブラウザーで自動テストをする。
+# 公開リポジトリでは無料。非公開に変えると無料枠を使うので、そのときは動かさない。
+name: test
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: 環境
+        run: sw_vers; /usr/bin/python3 --version; /usr/bin/bsdtar --version
+      - name: 本体のテスト(Mac標準のPython)
+        run: /usr/bin/python3 -W ignore -m unittest discover -s tests -t .
+        env: { KATACHI_NO_TOOLS: '1' }
+      - name: Macだけの機能
+        if: always()
+        run: /usr/bin/python3 -W ignore -m tests.mac.system
+      - name: Safari
+        if: always()
+        run: |
+          sudo safaridriver --enable
+          /usr/bin/python3 -W ignore -m tests.mac.browser safari
+      - name: Chrome
+        if: always()
+        run: /usr/bin/python3 -W ignore -m tests.mac.browser chrome
+      - name: 画面の写し
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ matrix.os }}
+          path: tests/out/mac
+          retention-days: 7
+
+  screen:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm, cache-dependency-path: tests/screen/package-lock.json }
+      - run: npm ci
+        working-directory: tests/screen
+      - run: xvfb-run -a npm test
+        working-directory: tests/screen

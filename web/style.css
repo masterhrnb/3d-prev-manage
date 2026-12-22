@@ -123,6 +123,15 @@ dialog .warn { color: var(--warn); }
 .unlock input { flex: 1; }
 .secret { -webkit-text-security: disc; }
 dialog::backdrop { background: rgb(12 24 24 / .45); }
+dialog.compare { width: min(1500px, calc(100vw - 32px)); max-width: none; height: calc(100vh - 48px); padding: 16px 18px; }
+dialog.compare[open] { display: flex; flex-direction: column; gap: 12px; }
+.cells { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 12px; grid-auto-rows: 1fr; }
+.cells .viewer { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; min-height: 240px; }
+.cells h3, .cells .facts { padding: 8px 12px; background: var(--paper); color: var(--ink); }
+.cells .facts { grid-template-columns: auto 1fr auto 1fr; }
+.chip.add { border-style: dashed; cursor: pointer; color: var(--soft); }
+#menu { display: none; }
+.place .fold { flex: none; width: 18px; border: 0; background: none; padding: 0; color: var(--soft); text-align: center; }
 dialog.ask { width: min(420px, calc(100vw - 32px)); }
 dialog form, dialog .stack { display: grid; gap: 14px; }
 dialog h2 { font-size: 17px; }
@@ -143,7 +152,9 @@ dialog h3 { font-size: 14px; }
 #toast { inset: 62px auto auto 50%; margin: 0; border: 0; translate: -50% 0; }
 #toast .link { color: inherit; margin-left: 10px; font-weight: 700; }
 @media (max-width: 860px) {
+  #menu { display: block; }
   #rail { display: none; }
+  .rail-open #rail { display: block; position: absolute; z-index: 6; top: 56px; bottom: 0; left: 0; width: min(280px, 80vw); background: var(--wall); border-right: 1px solid var(--line); box-shadow: var(--shadow); }
   main { padding-left: 16px; padding-right: 16px; }
   #detail { grid-template-columns: 1fr; grid-template-rows: 58vh auto; overflow: auto; }
   .sheet { border-left: 0; }

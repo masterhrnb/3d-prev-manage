@@ -3,6 +3,7 @@ import { $, fill, h, isEnter, toast } from './dom.js';
 import { get, post, upload } from './api.js';
 import { bytes, worthSending } from './formats.js';
 import { splitTags } from './detail.js';
+import { fromWords } from './suggest.js';
 
 /** 落とされたものを [{path, file}] にする。フォルダは中まで見る。 */
 export async function readDrop(transfer) {
@@ -68,7 +69,7 @@ export class Importing {
           this.app.data.mac && h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => pick('folder') }, 'フォルダを選ぶ'), h('button', { onclick: () => pick('file') }, 'ファイルを選ぶ')),
           h('div', { class: 'row' }, path, h('button', { onclick: () => look() }, '調べる'))),
         h('div', { class: 'way' }, h('h3', {}, 'ブラウザーから送る'),
-          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIP・RAR・7zは、分割やパスワード付きでもそのままで大丈夫です。分割は全部まとめて送ってください。'),
+          h('p', { class: 'small soft' }, '画面へドラッグしても同じです。ZIP・RAR・7z・LZH・unitypackageは、分割やパスワード付きでもそのままで大丈夫です。分割は全部まとめて送ってください。'),
           h('div', { class: 'row' }, h('button', { onclick: () => files() }, 'ファイル'), h('button', { onclick: () => files('folder') }, 'フォルダ')))),
       h('div', { class: 'way' }, h('h3', {}, 'Poly Haven から探す'),
         h('p', { class: 'small soft' }, '商用でも使え、作者名の表示もいらない(CC0)モデルの配布サイトです。'),
@@ -99,9 +100,9 @@ export class Importing {
     };
     const boxes = rows.map(({ u, i }) => h('input', { type: 'checkbox', checked: picks.get(i), disabled: Boolean(u.problem), onchange: e => { picks.set(i, e.target.checked); recount(); } }));
     const all = on => { rows.forEach(({ u, i }, n) => { picks.set(i, on && !u.problem); boxes[n].checked = picks.get(i); }); recount(); };
-    const kinds = { folder: 'フォルダ', file: 'ファイル' };
-    const packs = { zip: 'ZIP', rar: 'RAR', '7z': '7z' };
-    const about = u => [packs[u.pack] ?? kinds[u.kind], u.parts > 1 && `${u.parts}つに分割`, u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(),
+    const kinds = { folder: 'フォルダ', file: 'ファイル' }, own = 'カタチ棚から持ち出したもの(タグや棚も戻す)';
+    const packs = { zip: 'ZIP', rar: 'RAR', '7z': '7z', lzh: 'LZH', tar: 'TAR', unity: 'unitypackage' };
+    const about = u => [u.kind === 'bundle' ? own : packs[u.pack] ?? kinds[u.kind], u.parts > 1 && `${u.parts}つに分割`, u.models > 1 && `${u.models}モデル`, u.formats.join('・').toUpperCase(),
       u.unknown && '中身は開くまで分かりません', bytes(u.bytes)].filter(Boolean).join(' / ');
     const password = (u, i) => {
       // ブラウザーに保存を勧められないよう、パスワード欄ではなく、伏せ字の普通の欄にする。
@@ -182,6 +183,7 @@ export class Importing {
         h('h3', {}, '今回の分にまとめて付ける'),
         lacking > 0 && h('p', { class: 'notice' }, `${lacking}件はライセンスを読み取れませんでした。配布ページを見て選んでおくと、あとで困りません。`),
         field('tags', 'タグ(「、」で区切る)'),
+        items.some(i => fromWords(i).length) && h('div', { class: 'row' }, h('button', { type: 'button', onclick: async e => { e.target.disabled = true; await this.app.tagByName(items); } }, '名前から分かるタグを付ける')),
         h('label', { class: 'field' }, h('span', {}, 'ライセンス'), h('select', { onchange: e => { v.license = e.target.value; } }, h('option', { value: '' }, '変えない'), this.app.data.licenses.filter(x => x.id).map(x => h('option', { value: x.id }, x.label)))),
         field('author', '作者(空なら変えない)'), field('source_url', '入手元のアドレス(空なら変えない)', 'url')],
       this.footer(h('button', { onclick: () => this.start() }, '続けて取り込む'), h('button', { class: 'primary', onclick: save }, added.length ? '保存して閉じる' : '閉じる')));

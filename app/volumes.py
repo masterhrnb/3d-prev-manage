@@ -8,7 +8,13 @@ _PART = re.compile(r"^(.+)\.part(\d{1,5})\.rar$", re.I)
 _BYTES = re.compile(r"^(.+\.(?:7z|zip|rar))\.(\d{3,4})$", re.I)
 _OLD_RAR = re.compile(r"^(.+)\.([r-y])(\d\d)$", re.I)
 _OLD_ZIP = re.compile(r"^(.+)\.z(\d\d)$", re.I)
-_SINGLE = re.compile(r"^(.+)\.(zip|rar|7z)$", re.I)
+_SINGLE = re.compile(r"^(.+)\.(zip|rar|7z|lzh|lha|unitypackage|tar|tgz|tbz2?|txz|tar\.(?:gz|bz2|xz))$", re.I)
+
+
+def kind_of(name):
+    """組の名前から、開き方を決める。"""
+    ext = _SINGLE.match(name).group(2).lower()
+    return {"lha": "lzh", "unitypackage": "unity"}.get(ext, ext if ext in ("zip", "rar", "7z", "lzh") else "tar")
 
 
 class Problem(Exception):
@@ -62,7 +68,7 @@ def sets(names):
             groups.setdefault(p[0], {}).setdefault(p[1], {}).setdefault(p[2], name)
     out = []
     for key, by in sorted(groups.items()):
-        kind = key.rsplit(".", 1)[1]
+        kind = kind_of(key)
         single = by.pop("single", {}).get(0)
         for scheme, found in by.items():
             found = dict(found)
@@ -95,7 +101,8 @@ def title_of(s):
     first = s["parts"][0]
     m = _PART.match(first) or _BYTES.match(first)
     base = m.group(1) if m else first
-    return re.sub(r"\.(zip|rar|7z)$", "", base, flags=re.I) if not _PART.match(first) else base if m else first
+    whole = _SINGLE.match(base)
+    return whole.group(1) if whole and not _PART.match(first) else base
 
 
 def missing(names, more=False):

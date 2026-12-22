@@ -1,13 +1,16 @@
 import { $, ask, fill, h, isEnter, toast } from './dom.js';
 import { get, post } from './api.js';
 import { bytes, canPreview, count } from './formats.js';
-import { creditText, EMPTY, filterItems, isFiltered, SCOPES, sortItems, SORTS, tagCounts } from './query.js';
+import { creditText, EMPTY, filterItems, isFiltered, SCOPES, shelfList, shelfTree, sortItems, sortLike, SORTS, sortTwins, tagCounts } from './query.js';
 import { Detail, splitTags } from './detail.js';
 import { Importing, watchDrops } from './importing.js';
+import { fromWords } from './suggest.js';
 import { Thumbs } from './thumbs.js';
 
 const PAGE = 240;
 const DELETE = Symbol('delete');
+
+const NO_3D = 'このブラウザーでは3Dの表示(WebGL: Web Graphics Library)が使えません。ブラウザーを一度終了して開き直すか、SafariかChromeの新しい版で開いてください。整理はこのまま続けられます。';
 
 export class App {
   constructor({ makeStage } = {}) {
@@ -16,7 +19,10 @@ export class App {
     this.zoom = Number(localStorage.getItem('katachi-zoom')) || 180;
     this.picked = new Set();
     this.limit = PAGE;
-    this.makeStage = makeStage ?? ((Stage, canvas, options) => new Stage(canvas, options));
+    this.folded = new Set(JSON.parse(localStorage.getItem('katachi-folded') ?? '[]'));
+    this.makeStage = (Stage, canvas, options) => {
+      try { return makeStage ? makeStage(Stage, canvas, options) : new Stage(canvas, options); } catch (e) { console.error(e); throw Object.assign(new Error(NO_3D), { no3d: true }); }
+    };
     this.detail = new Detail(this);
     this.importing = new Importing(this);
     this.thumbs = new Thumbs({
@@ -43,7 +49,10 @@ export class App {
     $('zoom').addEventListener('input', e => this.setZoom(Number(e.target.value)));
     $('narrow').addEventListener('click', () => { $('filters').hidden = !$('filters').hidden; this.drawFilters(); });
     $('add').addEventListener('click', () => this.importing.open());
+    $('menu').addEventListener('click', () => { const on = document.body.classList.toggle('rail-open'); $('menu').setAttribute('aria-expanded', String(on)); });
+    $('rail').addEventListener('click', e => { if (e.target.closest('.place > button:first-child')) { document.body.classList.remove('rail-open'); $('menu').setAttribute('aria-expanded', 'false'); } });
     addEventListener('keydown', e => this.key(e));
+    addEventListener('pagehide', () => Thumbs.leave());
     watchDrops(this);
     await this.reload();
     this.draw();
@@ -89,7 +98,10 @@ export class App {
     this.limit = PAGE;
     this.draw();
   }
-  go(place) { this.picked.clear(); this.search({ place }); $('shelf').parentElement.scrollTop = 0; }
+  filter(query) { return filterItems(this.data.items, query, this.data.licenses, this.data.shelves); }
+  /** 形の似たものを、近い順に並べる。 */
+  showLike(item) { this.query = { ...structuredClone(EMPTY), like: item.id }; $('text').value = ''; this.search({}); $('shelf').parentElement.scrollTop = 0; }
+  go(place) { this.picked.clear(); this.search({ place, like: '' }); $('shelf').parentElement.scrollTop = 0; }
 
   draw() {
     if (!this.data) return;
@@ -111,13 +123,14 @@ export class App {
         place('all', 'すべて', live.length),
         place('untagged', 'タグなし', live.filter(i => !i.tags.length).length),
         place('nolicense', 'ライセンス未確認', live.filter(i => !i.license).length),
+        place('twins', '形がほぼ同じ', ''),
         place('trash', 'ごみ箱', this.data.items.length - live.length))),
       h('section', {}, h('h2', {}, '棚', h('button', { class: 'link', onclick: () => this.newShelf() }, '作る')),
-        h('ul', {}, this.data.shelves.map(s => place('shelf:' + s.id, s.name, live.filter(i => i.shelves.includes(s.id)).length, dots(`${s.name} の変更`, () => this.editShelf(s)))))),
+        h('ul', {}, this.shelfRows(live, place, dots))),
       this.data.searches.length > 0 && h('section', {}, h('h2', {}, '保存した条件'),
         h('ul', {}, this.data.searches.map(s => h('li', { class: 'place' },
           h('button', { onclick: () => { this.query = { ...structuredClone(EMPTY), ...s.query }; $('text').value = this.query.text; $('scope').value = this.query.scope; this.search({}); } },
-            h('span', {}, s.name), h('span', { class: 'n' }, filterItems(this.data.items, s.query, this.data.licenses).length)),
+            h('span', {}, s.name), h('span', { class: 'n' }, this.filter(s.query).length)),
           dots(`${s.name} を消す`, async () => { if (await ask({ title: `条件「${s.name}」を消しますか`, text: 'モデルは消えません。', ok: '消す' })) this.act('searches/delete', { id: s.id }); }))))),
       h('section', {}, h('h2', {}, 'タグ'),
         h('ul', {}, tagCounts(this.data.items).map(([t, n]) => {
@@ -128,20 +141,50 @@ export class App {
         }))),
       h('section', {}, h('ul', {},
         h('li', {}, h('a', { href: '/api/export.csv', class: 'small' }, '一覧を書き出す(CSV)')),
+        live.length > 0 && h('li', {}, h('button', { class: 'link small', onclick: () => this.carry(live.map(i => i.id)) }, 'すべてを持ち出す')),
         h('li', {}, h('button', { class: 'link small', onclick: () => this.quit() }, 'アプリを終了')))));
   }
 
-  async newShelf(ids = []) {
-    const name = await ask({ title: '新しい棚', input: '棚の名前', ok: '作る' });
+  shelfRows(live, place, dots) {
+    const list = shelfList(this.data.shelves), hidden = new Set(), out = [];
+    for (const s of list) {
+      if (hidden.has(s.parent)) { hidden.add(s.id); continue; }
+      const kids = list.some(x => x.parent === s.id), shut = this.folded.has(s.id), all = shelfTree(this.data.shelves, s.id);
+      if (kids && shut) hidden.add(s.id);
+      const row = place('shelf:' + s.id, s.name, live.filter(i => i.shelves.some(x => all.has(x))).length, dots(`${s.name} の変更`, () => this.editShelf(s)));
+      row.style.paddingLeft = `${s.depth * 14}px`;
+      row.prepend(kids ? h('button', { class: 'fold', 'aria-expanded': String(!shut), 'aria-label': `${s.name} の中の棚を${shut ? '開く' : '閉じる'}`, onclick: () => this.fold(s.id) }, shut ? '▸' : '▾') : h('span', { class: 'fold' }));
+      out.push(row);
+    }
+    return out;
+  }
+  fold(id) {
+    if (this.folded.has(id)) this.folded.delete(id); else this.folded.add(id);
+    localStorage.setItem('katachi-folded', JSON.stringify([...this.folded]));
+    this.drawRail();
+  }
+  async newShelf(ids = [], parent = 0) {
+    const up = this.data.shelves.find(s => s.id === parent);
+    const name = await ask({ title: up ? `「${up.name}」の中の新しい棚` : '新しい棚', input: '棚の名前', ok: '作る' });
     if (!name) return;
-    const r = await this.act('shelves/add', { name });
+    const r = await this.act('shelves/add', { name, parent });
     if (r && ids.length) await this.act('items/update', { ids, add_shelves: [r.id] }, `「${name}」に入れました。`);
   }
-  async editShelf(s) {
-    const name = await ask({ title: `棚「${s.name}」`, text: '棚を消しても、中のモデルは残ります。', input: '棚の名前', value: s.name, ok: '名前を変える', extra: { label: '棚を消す', value: DELETE } });
-    if (!name || name === s.name) return;
-    if (name === DELETE) { if (this.query.place === 'shelf:' + s.id) this.query.place = 'all'; await this.act('shelves/delete', { id: s.id }, '棚を消しました。'); }
-    else await this.act('shelves/rename', { id: s.id, name });
+  editShelf(s) {
+    const inside = shelfTree(this.data.shelves, s.id), box = h('dialog', { class: 'ask' });
+    const name = h('input', { type: 'text', value: s.name, 'aria-label': '棚の名前' }), tags = h('input', { type: 'text', value: s.auto_tags.join('、'), list: 'all-tags', placeholder: '例: 家具、ゲーム用' });
+    const parent = h('select', {}, h('option', { value: 0 }, '一番上'), shelfList(this.data.shelves).filter(x => !inside.has(x.id)).map(x => h('option', { value: x.id, selected: x.id === s.parent }, '　'.repeat(x.depth) + x.name)));
+    const close = () => { box.close(); box.remove(); };
+    const save = async e => { e.preventDefault(); const r = await this.act('shelves/change', { id: s.id, name: name.value, parent: Number(parent.value), auto_tags: splitTags(tags.value) }); if (r) close(); };
+    box.append(h('form', { onsubmit: save }, h('h2', {}, `棚「${s.name}」`),
+      h('label', { class: 'field' }, h('span', {}, '名前'), name),
+      h('label', { class: 'field' }, h('span', {}, '置く場所'), parent),
+      h('label', { class: 'field' }, h('span', {}, 'この棚に入れたら付けるタグ(「、」で区切る)'), tags),
+      h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => { close(); this.newShelf([], s.id); } }, '中に棚を作る'),
+        h('button', { type: 'button', class: 'danger', onclick: async () => { close(); if (this.query.place === 'shelf:' + s.id) this.query.place = 'all'; await this.act('shelves/delete', { id: s.id }, '棚を消しました。中のモデルは残っています。'); } }, '棚を消す')),
+      h('div', { class: 'row end' }, h('button', { type: 'button', onclick: close }, 'やめる'), h('button', { type: 'submit', class: 'primary' }, '保存'))));
+    box.addEventListener('close', () => box.remove());
+    document.body.append(box); box.showModal();
   }
   async editTag(t) {
     const name = await ask({ title: `タグ「${t}」`, text: 'もうあるタグの名前に変えると、1つにまとまります。', input: 'タグの名前', value: t, ok: '名前を変える', extra: { label: 'タグを消す', value: DELETE } });
@@ -192,12 +235,13 @@ export class App {
   // ---------- 棚 ----------
 
   drawShelf() {
-    this.shown = sortItems(filterItems(this.data.items, this.query, this.data.licenses), this.sort);
+    const model = this.query.like && this.byId(this.query.like), found = this.filter(this.query);
+    this.shown = model ? sortLike(found, model) : this.query.place === 'twins' && this.sort === 'new' ? sortTwins(found) : sortItems(found, this.sort);
     const shown = new Set(this.shown.map(i => i.id));
     for (const id of this.picked) if (!shown.has(id)) this.picked.delete(id);
     const narrowed = isFiltered(this.query);
-    fill($('summary'), `${this.shown.length.toLocaleString('ja-JP')}件`,
-      narrowed && [h('button', { class: 'link', onclick: () => this.reset() }, '条件を消す'), h('button', { class: 'link', onclick: () => this.saveSearch() }, 'この条件を保存')],
+    fill($('summary'), model ? `「${model.name}」と形が似ているもの ${this.shown.length - 1}件(近い順)` : `${this.shown.length.toLocaleString('ja-JP')}件`,
+      narrowed && [h('button', { class: 'link', onclick: () => this.reset() }, '条件を消す'), !model && h('button', { class: 'link', onclick: () => this.saveSearch() }, 'この条件を保存')],
       this.query.place === 'trash' && this.shown.length > 0 && h('button', { class: 'link', onclick: () => this.purge(this.shown.map(i => i.id)) }, 'ごみ箱を空にする'));
     fill($('shelf'), this.shown.slice(0, this.limit).map(i => this.card(i)));
     fill($('more'), this.shown.length > this.limit && h('button', { onclick: () => { this.limit += PAGE; this.drawShelf(); } }, `続きを表示(残り${this.shown.length - this.limit}件)`));
@@ -210,9 +254,9 @@ export class App {
     el.hidden = this.shown.length > 0;
     if (!el.hidden) {
       if (!this.data.items.length) {
-        fill(el, h('h2', {}, '棚はまだ空です'), h('p', {}, 'ダウンロードしたモデルやZIP・RAR・7zを、この画面へドラッグしてください。元のファイルはそのまま残ります。'),
+        fill(el, h('h2', {}, '棚はまだ空です'), h('p', {}, 'ダウンロードしたモデルやZIP・RAR・7zなどを、この画面へドラッグしてください。元のファイルはそのまま残ります。'),
           h('button', { class: 'primary', onclick: () => this.importing.open() }, '取り込む'));
-      } else fill(el, h('p', {}, narrowed ? '条件に合うモデルがありません。' : 'ここには何もありません。'), narrowed && h('button', { onclick: () => this.reset() }, '条件を消す'));
+      } else fill(el, h('p', {}, narrowed ? '条件に合うモデルがありません。' : this.query.place === 'twins' ? '形がほぼ同じモデルはありません。' : 'ここには何もありません。'), narrowed && h('button', { onclick: () => this.reset() }, '条件を消す'));
     }
   }
 
@@ -273,11 +317,40 @@ export class App {
         onkeydown: e => { if (isEnter(e) && e.target.value.trim()) update({ add_tags: splitTags(e.target.value) }, 'タグを付けました。'); } }),
       common.length > 0 && h('select', { 'aria-label': 'タグを外す', onchange: e => update({ remove_tags: [e.target.value] }, 'タグを外しました。') }, h('option', { value: '' }, 'タグを外す'), common.map(t => h('option', {}, t))),
       h('select', { 'aria-label': '棚に入れる', onchange: e => (e.target.value === 'new' ? this.newShelf(ids) : update({ add_shelves: [Number(e.target.value)] }, '棚に入れました。')) },
-        h('option', { value: '' }, '棚に入れる'), this.data.shelves.map(s => h('option', { value: s.id }, s.name)), h('option', { value: 'new' }, '新しい棚…')),
-      this.query.place.startsWith('shelf:') && h('button', { onclick: () => update({ remove_shelves: [Number(this.query.place.slice(6))] }, '棚から出しました。') }, '棚から出す'),
+        h('option', { value: '' }, '棚に入れる'), shelfList(this.data.shelves).map(s => h('option', { value: s.id }, '　'.repeat(s.depth) + s.name)), h('option', { value: 'new' }, '新しい棚…')),
+      this.query.place.startsWith('shelf:') && h('button', { onclick: () => update({ remove_shelves: [...shelfTree(this.data.shelves, Number(this.query.place.slice(6)))] }, '棚から出しました。') }, '棚から出す'),
       h('select', { 'aria-label': 'ライセンスを付ける', onchange: e => update({ set: { license: e.target.value } }, 'ライセンスを付けました。') }, h('option', { value: '', disabled: true, selected: true }, 'ライセンス'), this.data.licenses.filter(x => x.id).map(x => h('option', { value: x.id }, x.label))),
       h('button', { onclick: () => this.copy(creditText(items, this.data.licenses), '作者名の表記をコピーしました。') }, '作者名の表記をコピー'),
+      ids.length >= 2 && ids.length <= 4 && items.every(canPreview) && h('button', { onclick: async () => { const { openCompare } = await import('./compare.js'); openCompare(this, items); } }, '並べて比べる'),
+      h('button', { onclick: () => this.tagByName(items) }, '名前からタグを付ける'),
+      items.some(canPreview) && h('button', { onclick: () => this.output(items.filter(canPreview)) }, '別の形式で書き出す'),
+      h('button', { onclick: () => this.carry(ids) }, '情報ごと持ち出す'),
       h('button', { onclick: () => this.trash(ids, true) }, 'ごみ箱へ'), clear);
+  }
+
+  async output(items) { const { openOutput } = await import('./output.js'); return openOutput(items); }
+
+  /** 名前の英単語から分かるタグを、1件ずつに付ける。 */
+  async tagByName(items) {
+    const plan = items.map(i => ({ i, tags: fromWords(i).filter(t => !i.tags.includes(t)).slice(0, 5) })).filter(x => x.tags.length);
+    if (!plan.length) { toast('名前から分かるタグは、見つかりませんでした。'); return; }
+    if (!await ask({ title: `${plan.length}件にタグを付けますか`, text: plan.slice(0, 6).map(x => `${x.i.name}: ${x.tags.join('、')}`).join(' / ') + (plan.length > 6 ? ' ほか' : ''), ok: '付ける' })) return;
+    try {
+      for (const x of plan) await post('items/update', { ids: [x.i.id], add_tags: x.tags });
+      toast('タグを付けました。');
+    } catch (e) { toast(e.message); }
+    await this.reload();
+  }
+
+  /** タグや棚ごと1つのファイルにまとめる。別のMacのカタチ棚へ入れるとき用。 */
+  async carry(ids) {
+    toast('持ち出すファイルを作っています…');
+    try {
+      const r = await post('items/pack', { ids });
+      const a = h('a', { href: '/pack/' + r.file, download: '' });
+      document.body.append(a); a.click(); a.remove();
+      toast(`${r.count}件をまとめました。ダウンロードフォルダのファイルを、別のMacのカタチ棚へドラッグすると、タグや棚ごと入ります。`);
+    } catch (e) { toast(e.message); }
   }
 
   async trash(ids, on) {

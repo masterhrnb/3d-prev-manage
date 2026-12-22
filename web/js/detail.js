@@ -2,11 +2,15 @@
 import { $, fill, h, isEnter, toast } from './dom.js';
 import { post, putThumb } from './api.js';
 import { bytes, canPreview, count } from './formats.js';
-import { creditText } from './query.js';
+import { creditText, shelfList } from './query.js';
+import { similar } from './shape.js';
+import { suggestTags } from './suggest.js';
 import { saveThumb } from './thumbs.js';
 
 const VIEW_NAMES = { diagonal: '斜め', front: '正面', back: '後ろ', left: '左', right: '右', top: '上' };
-let memory = { back: 'light', light: 1 }; // 開き直しても保つ設定
+const LIGHT_NAMES = { normal: '標準の光', soft: 'やわらかい光', hard: 'くっきりした光', evening: '夕方の光' };
+const MAKERS = { blend: 'Blender', scad: 'OpenSCAD' };
+let memory = { back: 'light', light: 1, kind: 'normal' }; // 開き直しても保つ設定
 
 export class Detail {
   constructor(app) { this.app = app; this.el = $('detail'); }
@@ -66,8 +70,11 @@ export class Detail {
   async load() {
     const item = this.item;
     const still = () => this.isOpen && this.item === item;
+    const maker = MAKERS[item.ext];
     if (!canPreview(item)) {
-      this.say(`${item.ext.toUpperCase()} は、このアプリでは中身を表示できません。登録と整理はできます。`, true);
+      if (this.app.data.can_convert[item.ext]) { this.remake(); return; }
+      this.say(maker ? `${item.ext.toUpperCase()} は、無料の${maker}がこのMacに入っていると表示できます。登録と整理はこのままできます。`
+        : `${item.ext.toUpperCase()} は、作ったソフトだけが読める形式です。${item.thumb ? '中に入っていた見本画像を出しています。' : '登録と整理はできます。'}`, true);
       return;
     }
     this.say('読み込んでいます…');
@@ -83,10 +90,12 @@ export class Detail {
       if (!stats || !still()) return;
       this.say('');
       stage.renderer.toneMappingExposure = memory.light;
+      await stage.light(memory.kind).catch(() => {});
       this.state = { playing: Boolean(stats.clips.length) };
       if (stats.clips.length) stage.play(0);
       this.drawTools();
       stage.start(this.state, () => { if (this.state.playing && this.scrub) this.scrub.value = stage.time; });
+      stats.shape ??= null;
       await post('items/stats', { id: item.id, stats });
       const change = { stats };
       if (!item.thumb) change.thumb = await saveThumb(stage, item);
@@ -94,8 +103,21 @@ export class Detail {
       this.item = this.app.byId(item.id);
       this.drawFacts();
     } catch (e) {
-      if (still()) this.say(`表示できませんでした。${e?.message ?? e}`, true);
+      if (!still()) return;
+      if (this.app.data.can_convert[item.ext] && !item.converted) this.remake();
+      else this.say(`表示できませんでした。${e?.message ?? e}`, true);
     }
+  }
+
+  /** このMacに入っているBlenderやOpenSCADに、表示用の形を作ってもらう。 */
+  async remake() {
+    const item = this.item;
+    this.say(`${MAKERS[item.ext]}で表示用の形を作っています。大きいものは数分かかります…`);
+    try {
+      const { kind } = await post('items/convert', { id: item.id });
+      this.app.patch(item.id, { converted: kind, thumb: 0 });
+      if (this.isOpen && this.item === item) { this.item = this.app.byId(item.id); this.draw(); await this.load(); }
+    } catch (e) { if (this.isOpen && this.item === item) { fill(this.tools); this.say(e.message, true); } }
   }
 
   say(text, withThumb) {
@@ -127,13 +149,24 @@ export class Detail {
         toggle('床の目盛り', false, on => { stage.grid.visible = on; }),
         toggle('暗い背景', memory.back === 'dark', on => { memory.back = on ? 'dark' : 'light'; this.viewer.className = `viewer ${memory.back}-back`; })),
       h('label', { class: 'inline' }, '明るさ', h('input', { type: 'range', min: 0.2, max: 2.5, step: 0.05, value: memory.light, oninput: e => { stage.renderer.toneMappingExposure = memory.light = Number(e.target.value); } })),
+      h('select', { 'aria-label': '光の当て方', onchange: e => this.setLight(e.target) }, Object.entries(LIGHT_NAMES).map(([k, t]) => h('option', { value: k, selected: memory.kind === k }, t)), typeof memory.kind === 'object' && h('option', { value: 'mine', selected: true }, memory.kind.file.name), h('option', { value: 'file' }, 'HDR画像を選ぶ…')),
       motion,
+      this.app.data.can_convert[this.item.ext] && !this.item.converted && h('button', { onclick: () => { this.leave(); fill(this.tools); this.remake(); } }, `${MAKERS[this.item.ext]}で正確に表示`),
       h('button', { onclick: () => this.flip() }, '上向きを変える'),
       h('button', { onclick: () => this.keepView() }, 'この向きを見本画像にする'));
   }
 
+  async setLight(select) {
+    const use = async kind => { try { await this.stage.light(kind); memory.kind = kind; } catch { toast('その画像は光に使えませんでした。'); } this.drawTools(); };
+    if (select.value !== 'file') { if (select.value !== 'mine') await use(select.value); return; }
+    const input = h('input', { type: 'file', accept: '.hdr,.exr' });
+    input.addEventListener('change', () => input.files[0] && use({ file: input.files[0] }));
+    input.click();
+  }
+
   async flip() {
-    this.stage.setUp(this.stage.up === 'z' ? 'y' : 'z');
+    const order = ['y', 'z', '-y', '-z'];
+    this.stage.setUp(order[(order.indexOf(this.stage.up) + 1) % 4]);
     await this.keepView('モデルの上向きを変えて保存しました。元のファイルは変えていません。');
   }
 
@@ -168,6 +201,7 @@ export class Detail {
     const yes = { true: '使える', false: '使えない', null: '配布ページで確認' }, need = { true: '必要', false: '不要', null: '配布ページで確認' };
     const addTag = h('input', { type: 'text', list: 'all-tags', placeholder: 'タグを足す(Enterで決定)', 'data-key': 'tag', 'aria-label': 'タグを足す',
       onkeydown: e => { if (isEnter(e) && e.target.value.trim()) this.save({}, { add_tags: splitTags(e.target.value) }, e.target); } });
+    const hints = suggestTags(item, app.data.items, app.data.tags);
     this.facts = h('dl', { class: 'facts' });
     // 描き直しのあいだに次の欄へ入力していても、書きかけを消さない。
     const now = document.activeElement, typing = this.sheet.contains(now) && now.dataset.key && { key: now.dataset.key, value: now.value, id: this.typedFor };
@@ -176,9 +210,10 @@ export class Detail {
       h('input', { class: 'title', type: 'text', 'data-key': 'name', value: item.name, 'aria-label': '名前', onchange: e => this.save({ name: e.target.value }) }),
       h('div', { class: 'stars', role: 'group', 'aria-label': '評価' }, [1, 2, 3, 4, 5].map(n => h('button', { class: n <= item.rating && 'on', 'aria-label': `評価 ${n}`, 'aria-pressed': String(n === item.rating), onclick: () => this.rate(n) }, '★'))),
       h('div', { class: 'field' }, h('span', {}, 'タグ'),
-        h('div', { class: 'chips' }, item.tags.map(t => h('span', { class: 'chip' }, t, h('button', { 'aria-label': `${t} を外す`, onclick: () => this.save({}, { remove_tags: [t] }) }, '×')))), addTag),
+        h('div', { class: 'chips' }, item.tags.map(t => h('span', { class: 'chip' }, t, h('button', { 'aria-label': `${t} を外す`, onclick: () => this.save({}, { remove_tags: [t] }) }, '×')))), addTag,
+        hints.length > 0 && h('div', { class: 'chips' }, hints.map(t => h('button', { class: 'chip add', title: 'このタグを付ける', onclick: () => this.save({}, { add_tags: [t] }) }, '＋' + t)))),
       app.data.shelves.length > 0 && h('div', { class: 'field' }, h('span', {}, '棚'),
-        h('div', { class: 'chips' }, app.data.shelves.map(s => {
+        h('div', { class: 'chips' }, shelfList(app.data.shelves).map(s => {
           const on = item.shelves.includes(s.id);
           return h('button', { class: 'chip', 'aria-pressed': String(on), onclick: () => this.save({}, on ? { remove_shelves: [s.id] } : { add_shelves: [s.id] }) }, s.name);
         }))),
@@ -196,6 +231,8 @@ export class Detail {
       h('div', { class: 'row' },
         app.data.mac && h('button', { onclick: () => post('items/reveal', { id: item.id }).catch(e => toast(e.message)) }, 'Finderで表示'),
         h('button', { onclick: () => this.pickImage() }, '見本画像を選ぶ'),
+        this.likes = h('button', { onclick: () => { this.close(); app.showLike(app.byId(item.id)); } }),
+        canPreview(item) && h('button', { onclick: () => app.output([item]) }, '別の形式で書き出す'),
         item.trashed_at
           ? h('button', { onclick: async () => { await app.trash([item.id], false); this.item = app.byId(item.id); this.drawSheet(); } }, 'ごみ箱から戻す')
           : h('button', { onclick: async () => { await app.trash([item.id], true); this.close(); } }, 'ごみ箱へ')));
@@ -214,17 +251,22 @@ export class Detail {
     add('形式', [i.ext, ...i.alts.map(a => a.split('.').pop())].map(x => x.toUpperCase()).join(' / '));
     add('サイズ', bytes(i.size));
     add('面(三角形)', s.triangles ? count(s.triangles) : '');
-    add('頂点', s.vertices ? count(s.vertices) : '');
+    add('頂点', s.vertices && !s.splats ? count(s.vertices) : '');
     add('縦横奥行き', s.size?.some(Boolean) ? s.size.map(x => x.toLocaleString('ja-JP', { maximumSignificantDigits: 4 })).join(' × ') + '(ファイル内の数値)' : '');
     add('材質 / 画像', s.materials ? `${s.materials} / ${s.textures}` : '');
     add('骨', s.bones ? `${s.bones}本` : '');
     add('動き', s.clips?.length ? `${s.clips.length}種類` : '');
+    add('粒', s.splats ? count(s.splats) : '');
     add('表示できない画像', s.missing?.join('、'));
+    add('計算していない形', s.lost?.length ? `${s.lost.join('、')}(Blenderの中で足される形なので、見た目が少し違います)` : '');
     add('表示の失敗', s.failed);
     add('登録日', new Date(i.added_at * 1000).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' }));
     add('まとまり', i.package_title);
     add('ファイル', i.main);
     fill(this.facts, rows);
+    const near = s.shape ? similar(this.app.data.items, i).length : 0;
+    this.likes.hidden = !near;
+    this.likes.textContent = `形が似ているモデル(${near}件)`;
   }
 
   pickImage() {

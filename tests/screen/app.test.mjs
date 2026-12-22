@@ -231,6 +231,114 @@ S.write(sys.argv[1] + "-sent", {"send.part%d.rar" % (i + 1): p for i, p in enume
   await until(() => !fs.readdirSync(path.join(server.tmp, 'lib')).some(n => n.includes('work')) || fs.readdirSync(path.join(server.tmp, 'lib/work')).length === 0, '送ったファイルの片づけ');
 });
 
+test('棚を入れ子にする', async () => {
+  const fill = async (label, value) => { const ask = await until(() => document.querySelector('dialog.ask'), label); ask.querySelector('input').value = value; ask.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true })); };
+  const shelf = name => app.data.shelves.find(s => s.name === name);
+  app.editShelf(shelf('ゲーム用'));
+  const box = document.querySelector('dialog.ask');
+  assert.match(text(box), /この棚に入れたら付けるタグ/);
+  dump('shelf-edit');
+  click('中に棚を作る', box);
+  await fill('名前', '背景');
+  await until(() => shelf('背景'), '中の棚');
+  assert.equal(shelf('背景').parent, shelf('ゲーム用').id);
+  // 棚に、自動で付けるタグを決める
+  app.editShelf(shelf('背景'));
+  const again = document.querySelector('dialog.ask');
+  assert.ok(![...again.querySelectorAll('option')].some(o => o.textContent.includes('背景')), '自分の中には置けない');
+  again.querySelectorAll('input')[1].value = '背景用';
+  again.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => shelf('背景').auto_tags.length === 1, 'タグ');
+  assert.equal(document.querySelector('dialog.ask'), null);
+  const target = app.data.items.find(i => !i.shelves.length && !i.trashed_at);
+  await app.act('items/update', { ids: [target.id], add_shelves: [shelf('背景').id] });
+  assert.ok(app.byId(target.id).tags.includes('背景用'), '棚に入れるとタグが付く');
+  const before = app.data.items.filter(i => i.shelves.includes(shelf('ゲーム用').id)).length;
+  click('ゲーム用', $('rail'));
+  assert.equal(cards().length, before + 1, '中の棚の分も見える');
+  dump('nested');
+  click($('rail').querySelector('.fold[aria-expanded=true]'));
+  const child = () => [...$('rail').querySelectorAll('.place > button')].some(b => /^背景\d/.test(text(b)));
+  assert.ok(!child(), '閉じる');
+  click($('rail').querySelector('.fold[aria-expanded=false]'));
+  assert.ok(child(), '開く');
+  app.go('all');
+});
+
+test('形の似たもの、並べて比べる、書き出す', async () => {
+  await until(() => app.data.items.filter(i => i.ext !== 'zip' && !i.stats.failed).every(i => i.stats.shape !== undefined), '形の特徴', 25000);
+  app.detail.open(app.data.items.find(i => i.name === 'fbx-box'));
+  await until(() => app.detail.tools.children.length > 3, '3Dの表示');
+  assert.ok([...app.detail.tools.querySelectorAll('option')].some(o => o.textContent === '夕方の光'));
+  dump('detail-like');
+  click('形が似ているモデル', app.detail.sheet);
+  assert.ok($('detail').hidden);
+  assert.match(text($('summary')), /「fbx-box」と形が似ているもの \d+件/);
+  assert.equal(cards()[0], 'fbx-box');
+  assert.ok(cards().includes('dae-box') && !cards().includes('xyz-box'), cards().join());
+  click('条件を消す', $('summary'));
+  click('形がほぼ同じ', $('rail'));
+  assert.ok(cards().length >= 8);
+  $('shelf').querySelectorAll('.pick')[0].click(); $('shelf').querySelectorAll('.pick')[1].click();
+  click('並べて比べる', $('picked'));
+  const box = await until(() => document.querySelector('dialog.compare'), '比較');
+  await until(() => box.querySelectorAll('.facts dt').length >= 8, '2つとも表示');
+  dump('compare');
+  click('閉じる', box);
+  assert.equal(document.querySelector('dialog'), null);
+  const sent = [];
+  URL.createObjectURL = b => { sent.push(b); return 'blob:x'; }; URL.revokeObjectURL = () => {};
+  w.HTMLAnchorElement.prototype.click = function () { sent.push(this.getAttribute('download') || this.getAttribute('href')); };
+  click('別の形式で書き出す', $('picked'));
+  const ask = await until(() => document.querySelector('dialog'), '書き出し');
+  const kind = ask.querySelector('select');
+  kind.value = 'stl'; kind.dispatchEvent(new w.Event('change'));
+  assert.match(text(ask), /3Dプリント用/);
+  dump('output');
+  click('書き出す', ask);
+  await until(() => /2件を書き出しました/.test(text(ask)), '書き出し');
+  assert.equal(sent.find(x => typeof x === 'string'), 'カタチ棚から2件.zip');
+  click('閉じる', ask);
+  app.go('all');
+});
+
+test('情報ごと持ち出して、別のライブラリへ入れる', async () => {
+  const links = [];
+  w.HTMLAnchorElement.prototype.click = function () { links.push(this.getAttribute('href')); };
+  click('すべてを持ち出す', $('rail'));
+  await until(() => links.length, '持ち出し');
+  const r = await fetch(links[0]);
+  assert.equal(r.status, 200);
+  const file = path.join(server.tmp, 'bundle.katachi.zip');
+  fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  app.importing.open();
+  const box = document.querySelector('dialog');
+  box.querySelector('input[type=text]').value = file;
+  click('調べる', box);
+  await until(() => box.querySelector('.list'), '一覧');
+  assert.match(text(box.querySelector('.list')), /カタチ棚から持ち出したもの/);
+  app.importing.close();
+});
+
+test('名前から分かるタグを、まとめて付ける', async () => {
+  const item = app.data.items.find(i => i.name === 'Wooden Crate');
+  app.picked.add(item.id); app.draw();
+  click('名前からタグを付ける', $('picked'));
+  const ask = await until(() => document.querySelector('dialog.ask'), '確認');
+  assert.match(text(ask), /Wooden Crate: .*木製/);
+  ask.querySelector('form').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => app.byId(item.id).tags.includes('木製'), 'タグ');
+  app.picked.clear(); app.draw();
+});
+
+test('狭い画面でも、棚とタグを開ける', () => {
+  click('棚とタグ', $('top'));
+  assert.ok(document.body.classList.contains('rail-open'));
+  click('タグなし', $('rail'));
+  assert.ok(!document.body.classList.contains('rail-open'), '選ぶと閉じる');
+  app.go('all');
+});
+
 test('Poly Havenは、同意するまでつながない', async () => {
   app.importing.open();
   click('Poly Haven を探す', document.querySelector('dialog'));

@@ -4,10 +4,14 @@ import { OrbitControls } from '../vendor/three/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/three/jsm/environments/RoomEnvironment.js';
 import { disposeModel, loadModel, measure } from './loaders.js';
 import { Z_UP } from './formats.js';
+import { fingerprint } from './shape.js';
 
 const VIEWS = {
   diagonal: [0.75, 0.5, 1], front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0.0001],
 };
+
+// [まわりの明るさ, 太陽の強さ, 太陽の色, 太陽の位置]
+const LIGHTS = { normal: [0.45, 1.5, 0xffffff, [-1.4, 5, 2.2]], soft: [0.95, 0, 0xffffff, [0, 5, 0]], hard: [0.12, 3.2, 0xffffff, [-3, 4, 2]], evening: [0.25, 2.6, 0xffb070, [-5, 1.6, 1.5]] };
 
 export class Stage {
   /** makeRenderer は、画面のないテストで差し替えるためにある。 */
@@ -43,6 +47,23 @@ export class Stage {
     this.token = 0;
   }
 
+  /** 当てる光。name は LIGHTS の名前か、{ file: HDRかEXRの画像 }。 */
+  async light(name) {
+    if (typeof name === 'object') {
+      const exr = /\.exr$/i.test(name.file.name), kind = exr ? 'EXRLoader' : 'HDRLoader', url = URL.createObjectURL(name.file);
+      try {
+        const map = await new (await import(`../vendor/three/jsm/loaders/${kind}.js`))[kind]().loadAsync(url), pmrem = new THREE.PMREMGenerator(this.renderer);
+        const env = pmrem.fromEquirectangular(map);
+        map.dispose(); pmrem.dispose(); this.own?.dispose(); this.own = env;
+        this.scene.environment = env.texture; this.scene.environmentIntensity = 1; this.sun.intensity = 0;
+      } finally { URL.revokeObjectURL(url); }
+      return;
+    }
+    const [env, sun, color, at] = LIGHTS[name] ?? LIGHTS.normal;
+    this.scene.environment = this.env.texture; this.scene.environmentIntensity = env;
+    this.sun.intensity = sun; this.sun.color.set(color); this.sun.position.set(...at);
+  }
+
   resize(width, height, ratio = 1) {
     if (!width || !height) return;
     this.renderer.setPixelRatio(ratio);
@@ -61,17 +82,19 @@ export class Stage {
     this.animations = loaded.animations;
     this.stats = measure(this.model, this.animations);
     if (!this.stats.vertices) { this.clear(); throw new Error('形のデータが入っていません。'); }
+    this.stats.shape = fingerprint(this.model) ?? undefined;
     this.stats.missing = loaded.missing.slice(0, 20);
+    this.stats.lost = loaded.lost.slice(0, 10);
     this.turn.add(this.model);
     if (this.animations.length) this.mixer = new THREE.AnimationMixer(this.model);
-    this.up = item.view?.up ?? (Z_UP.has(item.ext) ? 'z' : 'y');
+    this.up = item.view?.up ?? (Z_UP.has(item.converted || item.ext) ? 'z' : 'y');
     this.place();
     this.look(item.view?.camera ?? 'diagonal');
     return this.stats;
   }
 
   place() {
-    this.turn.rotation.set(this.up === 'z' ? -Math.PI / 2 : 0, 0, 0);
+    this.turn.rotation.set({ y: 0, z: -Math.PI / 2, '-y': Math.PI, '-z': Math.PI / 2 }[this.up] ?? 0, 0, 0);
     this.pivot.scale.setScalar(1);
     this.pivot.position.set(0, 0, 0);
     this.pivot.updateMatrixWorld(true);
@@ -127,6 +150,11 @@ export class Stage {
   render(delta = 0, playing = false) {
     if (playing) this.mixer?.update(delta);
     this.controls?.update(delta || null);
+    this.draw();
+  }
+
+  draw() {
+    this.model?.traverse(o => o.userData.prepare?.(this.renderer, this.camera));
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -152,13 +180,13 @@ export class Stage {
     this.look(view);
     // 見本画像は棚の板に立って見えるよう、下の余白をなくす。
     this.camera.setViewOffset(size, size, 0, -Math.max(0, this.floorGap() * size - 2), size, size);
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     const blob = new Promise(r => this.renderer.domElement.toBlob(r, 'image/webp', 0.88));
     this.camera.clearViewOffset();
     this.grid.visible = grid;
     this.resize(width / ratio, height / ratio, ratio);
     this.look(view);
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     return blob;
   }
 
@@ -179,6 +207,6 @@ export class Stage {
 
   dispose() {
     this.stop(); this.token++; this.clear();
-    this.controls?.dispose(); this.env.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss?.();
+    this.controls?.dispose(); this.env.dispose(); this.own?.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss?.();
   }
 }

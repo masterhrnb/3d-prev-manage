@@ -1,12 +1,14 @@
 """テスト用の小さなモデルを、形式ごとに一から作る。配布物は使っていない。"""
 import base64
 import functools
+import gzip
 import hashlib
 import hmac
 import io
 import json
 import os
 import struct
+import tarfile
 import zipfile
 import zlib
 
@@ -247,6 +249,233 @@ def every_format():
     }
 
 
+# ---- 0.4.0で増えた形式。どれも上と同じ、幅2・高さ1・奥行き1の箱。
+CORNERS = [(x, y, z) for x in (-1, 1) for y in (-.5, .5) for z in (-.5, .5)]
+QUADS = [(4, 6, 7, 5), (0, 1, 3, 2), (2, 3, 7, 6), (0, 4, 5, 1), (1, 5, 7, 3), (0, 2, 6, 4)]  # 外側から見て左回り
+up_z = lambda p: (p[0], -p[2], p[1])
+words = lambda items, sep=" ": sep.join(str(x) if isinstance(x, (int, str)) else f"{x:g}" for x in items)
+flat = lambda rows: [x for r in rows for x in r]
+
+
+def off():
+    return ("OFF\n8 6 0\n" + "\n".join(words(p) for p in CORNERS) + "\n" + "\n".join("4 " + words(q) for q in QUADS) + "\n").encode()
+
+
+def dxf():
+    rows = ["0", "SECTION", "2", "ENTITIES"]
+    for q in QUADS:
+        rows += ["0", "3DFACE", "8", "0"]
+        for k, i in enumerate(q):
+            for axis, v in enumerate(up_z(CORNERS[i])):
+                rows += [str(10 * (axis + 1) + k), f"{v:g}"]
+    return "\n".join(rows + ["0", "ENDSEC", "0", "EOF", ""]).encode()
+
+
+def directx():
+    pts = ";,\n".join(";".join(f"{v:.6f}" for v in p) for p in CORNERS)
+    faces = ",\n".join("4;" + ",".join(str(i) for i in reversed(q)) + ";" for q in QUADS)
+    return f"xof 0303txt 0032\nMesh box {{\n8;\n{pts};;\n6;\n{faces};\n}}\n".encode()
+
+
+def ac3d():
+    return ("AC3Db\nMATERIAL \"wood\" rgb 0.8 0.5 0.2 amb 0.2 0.2 0.2 emis 0 0 0 spec 0.2 0.2 0.2 shi 10 trans 0\nOBJECT world\nkids 1\nOBJECT poly\nname \"box\"\nnumvert 8\n"
+            + "\n".join(words(p) for p in CORNERS) + "\nnumsurf 6\n" + "".join("SURF 0x0\nmat 0\nrefs 4\n" + "".join(f"{i} 0 0\n" for i in q) for q in QUADS) + "kids 0\n").encode()
+
+
+def wrl():
+    # 同じ部品を2回使う(USE)書き方も確かめる。
+    half = "Shape { appearance Appearance { material Material { diffuseColor 0.8 0.5 0.2 } } geometry Box { size 1 1 1 } }"
+    return f"#VRML V2.0 utf8\nTransform {{ children [ DEF part Transform {{ translation -0.5 0 0 children [ {half} ] }} Transform {{ translation 1 0 0 children [ USE part ] }} ] }}\n".encode()
+
+
+def x3d():
+    index = words(i for a, b, c, d in QUADS for i in (a, b, c, a, c, d))
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<X3D profile="Interchange" version="3.3"><Scene><Transform DEF="箱"><Shape><Appearance><Material diffuseColor="0.8 0.5 0.2"/></Appearance>
+<IndexedTriangleSet solid="false" index="{index}"><Coordinate point="{words(flat(CORNERS))}"/></IndexedTriangleSet></Shape></Transform></Scene></X3D>""".encode()
+
+
+def bvh():
+    joint = lambda name, at, inner: f"JOINT {name}\n{{\nOFFSET {at}\nCHANNELS 3 Zrotation Xrotation Yrotation\n{inner}}}\n"
+    end = "End Site\n{\nOFFSET 0 10 0\n}\n"
+    body = joint("Spine", "0 20 0", joint("Arm", "20 0 0", end) + joint("Head", "0 20 0", end))
+    return ("HIERARCHY\nROOT Hips\n{\nOFFSET 0 0 0\nCHANNELS 6 Xposition Yposition Zposition Zrotation Xrotation Yrotation\n" + body + "}\nMOTION\nFrames: 3\nFrame Time: 0.5\n"
+            + "\n".join(words([0, 10, 0] + [0] * 3 + [a] + [0] * 8) for a in (0, 45, 90)) + "\n").encode()
+
+
+def vtk():
+    return ("# vtk DataFile Version 3.0\nbox\nASCII\nDATASET POLYDATA\nPOINTS 8 float\n" + "\n".join(words(p) for p in CORNERS) + "\nPOLYGONS 6 30\n" + "\n".join("4 " + words(q) for q in QUADS) + "\n").encode()
+
+
+def vtp():
+    arr = lambda kind, name, n, data: f'<DataArray type="{kind}" Name="{name}" NumberOfComponents="{n}" format="ascii">{data}</DataArray>'
+    return f"""<?xml version="1.0"?>
+<VTKFile type="PolyData" version="0.1" byte_order="LittleEndian"><PolyData><Piece NumberOfPoints="8" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="6">
+<Points>{arr("Float32", "Points", 3, words(flat(CORNERS)))}</Points>
+<Polys>{arr("Int32", "connectivity", 1, words(flat(QUADS)))}{arr("Int32", "offsets", 1, words(range(4, 28, 4)))}</Polys></Piece></PolyData></VTKFile>""".encode()
+
+
+def gcode():
+    rows = ["G21", "G90", "M82", "G92 E0"]
+    e = 0
+    for layer in range(1, 11):
+        rows += [f"G0 X0 Y0 Z{layer}"]
+        for x, y in ((20, 0), (20, 10), (0, 10), (0, 0)):
+            e += 1
+            rows.append(f"G1 X{x} Y{y} Z{layer} E{e}")
+    return ("\n".join(rows) + "\n").encode()
+
+
+def ball(n=400):
+    """粒の立体の見本。幅2・高さ1・奥行き1の箱の中に、らせん状に並べた粒。"""
+    import math
+    for i in range(n):
+        t = i / (n - 1) * 2 - 1
+        yield (t, .5 * math.sin(i * .7), .5 * math.cos(i * .7)), (200, 80 + i % 100, 40)
+
+
+def splat():
+    return b"".join(struct.pack("<6f8B", *p, .05, .05, .05, *c, 255, 255, 128, 128, 128) for p, c in ball())
+
+
+def splat_ply():
+    names = ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"]
+    rows = list(ball())
+    head = f"ply\nformat binary_little_endian 1.0\nelement vertex {len(rows)}\n" + "".join(f"property float {n}\n" for n in names) + "end_header\n"
+    return head.encode() + b"".join(struct.pack("<14f", *p, *((v / 255 - .5) / .28209479 for v in c), 5, -3, -3, -3, 1, 0, 0, 0) for p, c in rows)
+
+
+def ksplat():
+    rows = list(ball())
+    head = bytearray(4096)
+    struct.pack_into("<BBxxIIIIH", head, 0, 0, 1, 1, 1, len(rows), len(rows), 0)
+    section = bytearray(1024)
+    struct.pack_into("<IIII", section, 0, len(rows), len(rows), 0, 0)
+    return bytes(head + section) + b"".join(struct.pack("<10f4B", *p, .05, .05, .05, 1, 0, 0, 0, *c, 255) for p, c in rows)
+
+
+def spz():
+    rows = list(ball())
+    n = len(rows)
+    body = struct.pack("<IIIBBBB", 0x5053474E, 2, n, 0, 12, 0, 0)
+    body += b"".join(struct.pack("<i", round(v * 4096))[:3] for p, _ in rows for v in p) + b"\xff" * n
+    body += b"".join(bytes(max(0, min(255, round(((v / 255 - .5) / .28209479 * .15 + .5) * 255))) for v in c) for _, c in rows)
+    return gzip.compress(body + bytes([112] * 3 * n) + bytes([128] * 3 * n), mtime=0)
+
+
+def pmd():
+    pos, nor, uv, idx = box()
+    name = lambda s, n: s.encode("cp932").ljust(n, b"\0")
+    order = [i for t in idx for i in reversed(t)]
+    return (b"Pmd" + struct.pack("<f", 1) + name("箱", 20) + name("見本", 256) + struct.pack("<I", 24)
+            + b"".join(struct.pack("<8fHHBB", p[0], p[1], -p[2], n[0], n[1], -n[2], t[0], 1 - t[1], 0, 0, 100, 0) for p, n, t in zip(pos, nor, uv))
+            + struct.pack("<I36H", 36, *order) + struct.pack("<I11fBBI", 1, .8, .8, .8, 1, 5, .1, .1, .1, .4, .4, .4, 255, 0, 36) + name("tex\\check.png", 20))
+
+
+def pmx():
+    pos, nor, uv, idx = box()
+    text = lambda s: struct.pack("<I", len(s.encode("utf-16le"))) + s.encode("utf-16le")
+    order = [i for t in idx for i in reversed(t)]
+    return (b"PMX " + struct.pack("<fB8B", 2, 8, 0, 0, 1, 1, 1, 1, 1, 1) + text("箱") + text("box") + text("見本") + text("") + struct.pack("<I", 24)
+            + b"".join(struct.pack("<8fBbf", p[0], p[1], -p[2], n[0], n[1], -n[2], t[0], 1 - t[1], 0, 0, 1) for p, n, t in zip(pos, nor, uv))
+            + struct.pack("<I36B", 36, *order) + struct.pack("<I", 1) + text("tex\\check.png")
+            + struct.pack("<I", 1) + text("木") + text("") + struct.pack("<11fB5fbbBBB", .8, .8, .8, 1, .1, .1, .1, 5, .4, .4, .4, 0, 0, 0, 0, 1, 1, 0, -1, 0, 1, 0) + text("") + struct.pack("<I", 36))
+
+
+def step():
+    """平らな6面でできた立体(FACETED_BREP)。"""
+    rows, n = [], [100]
+
+    def add(text):
+        n[0] += 1
+        rows.append(f"#{n[0]}={text};")
+        return f"#{n[0]}"
+    pts = [add("CARTESIAN_POINT('',(%s))" % ",".join(f"{v:.3f}" for v in up_z(p))) for p in CORNERS]
+    faces = []
+    for q in QUADS:
+        a, b, c = (up_z(CORNERS[i]) for i in q[:3])
+        u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+        normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        size = max(abs(x) for x in normal)
+        direct = lambda d, k: add("DIRECTION('',(%s))" % ",".join(f"{x / k:.3f}" for x in d))
+        place = add(f"AXIS2_PLACEMENT_3D('',{pts[q[0]]},{direct(normal, size)},{direct(u, max(abs(x) for x in u))})")
+        loop = add("POLY_LOOP('',(%s))" % ",".join(pts[i] for i in q))
+        faces.append(add(f"FACE_SURFACE('',({add(f'FACE_OUTER_BOUND({chr(39) * 2},{loop},.T.)')}),{add(f'PLANE({chr(39) * 2},{place})')},.T.)"))
+    solid = add(f"FACETED_BREP('box',{add(f'CLOSED_SHELL({chr(39) * 2},({chr(44).join(faces)}))')})")
+    return ("""ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('box.step','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('automotive design');
+#2=PRODUCT_CONTEXT('',#1,'mechanical');
+#3=PRODUCT('box','box','',(#2));
+#4=PRODUCT_DEFINITION_FORMATION('','',#3);
+#5=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#6=PRODUCT_DEFINITION('design','',#4,#5);
+#7=PRODUCT_DEFINITION_SHAPE('','',#6);
+#8=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#9=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#10=(NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT());
+#11=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#8,'distance_accuracy_value','');
+#12=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#11)) GLOBAL_UNIT_ASSIGNED_CONTEXT((#8,#9,#10)) REPRESENTATION_CONTEXT('',''));
+""" + "\n".join(rows) + f"\n#13=FACETED_BREP_SHAPE_REPRESENTATION('',({solid}),#12);\n#14=SHAPE_DEFINITION_REPRESENTATION(#7,#13);\nENDSEC;\nEND-ISO-10303-21;\n").encode()
+
+
+def ifc():
+    return b"""ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('box.ifc','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCCARTESIANPOINT((0.,0.,0.));
+#2=IFCAXIS2PLACEMENT3D(#1,$,$);
+#3=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-05,#2,$);
+#4=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+#5=IFCUNITASSIGNMENT((#4));
+#6=IFCPROJECT('0000000000000000000001',$,'box',$,$,$,$,(#3),#5);
+#7=IFCCARTESIANPOINT((0.,0.));
+#8=IFCAXIS2PLACEMENT2D(#7,$);
+#9=IFCRECTANGLEPROFILEDEF(.AREA.,$,#8,2.,1.);
+#10=IFCDIRECTION((0.,0.,1.));
+#11=IFCEXTRUDEDAREASOLID(#9,#2,#10,1.);
+#12=IFCSHAPEREPRESENTATION(#3,'Body','SweptSolid',(#11));
+#13=IFCPRODUCTDEFINITIONSHAPE($,$,(#12));
+#14=IFCLOCALPLACEMENT($,#2);
+#15=IFCWALL('0000000000000000000002',$,'wall',$,$,#14,#13,$,$);
+ENDSEC;
+END-ISO-10303-21;
+"""
+
+
+def scad():
+    return "// OpenSCADの見本\ncube([2, 1, 1], center = true);\n".encode()
+
+
+def made(name):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "files", name), "rb") as f:
+        return f.read()
+
+
+def more_formats():
+    """{名前: ファイル一式}。BLENDと3DMは、Blenderとrhino3dmで作った箱を置いてある。"""
+    one = {"off": off, "dxf": dxf, "x": directx, "ac": ac3d, "wrl": wrl, "x3d": x3d, "bvh": bvh, "vtk": vtk, "vtp": vtp, "gcode": gcode,
+           "splat": splat, "ksplat": ksplat, "spz": spz, "step": step, "ifc": ifc}
+    out = {k: {f"{k}-box.{k}": f()} for k, f in one.items()}
+    out["splat-ply"] = {"splat-ply-box.ply": splat_ply()}
+    for k, f in (("pmd", pmd), ("pmx", pmx)):
+        out[k] = {f"{k}-box/{k}-box.{k}": f(), f"{k}-box/tex/check.png": png()}
+    out["kmz"] = {"kmz-box.kmz": zipped({"doc.kml": '<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><Model><Link><href>models/box.dae</href></Link></Model></Placemark></kml>'.encode(), "models/box.dae": dae("check.png"), "models/check.png": png()})}
+    out["zae"] = {"zae-box.zae": zipped({"box.dae": dae("check.png"), "check.png": png()})}
+    out["blend"] = {"blend-box.blend": made("box.blend")}
+    out["3dm"] = {"3dm-box.3dm": made("box.3dm")}
+    return out
+
+
 # 7zコマンドで作った小さな見本。中身はこのファイルの箱と同じ。鍵付きの2つは stl() で、パスワードは secret。
 SEVENZIP = base64.b64decode(
     "N3q8ryccAATMJuzP6wIAAAAAAAAjAAAAAAAAAGxJIxDgBfYCOl0ANxlLVYr+CfVXZ6ZDQslLL4fPePwMg0UN0c86vXCi3NCjsPXWE25ZXU6K+0TKTt7FWsPa4bqO+9HnrmVFXhD5g+3z"
@@ -425,6 +654,41 @@ def rar3(entries, password=None, hide=False, split=None):
                 out = start
     out += block(0x7B, 0x4000, b"")
     return volumes + [out] if split else out
+
+
+def tarred(files, how="gz"):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:" + how) as t:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def unitypackage(files):
+    """Unityでまとめたファイルのまね。番号のフォルダに、中身と本当の名前が別々に入る。"""
+    out = {}
+    for i, (name, data) in enumerate(files.items()):
+        out["%032x/asset" % i] = data
+        out["%032x/asset.meta" % i] = b"guid: x"
+        out["%032x/pathname" % i] = name.encode("utf-8") + b"\n00"
+    return tarred(out)
+
+
+def lzh(files):
+    """無圧縮のLZH。名前はシフトJIS(昔の日本の配布物と同じ)。"""
+    out = b""
+    for name, data in files.items():
+        crc = 0
+        for b in data:
+            crc ^= b
+            for _ in range(8):
+                crc = crc >> 1 ^ (0xA001 if crc & 1 else 0)
+        raw = name.encode("cp932")
+        body = b"-lh0-" + struct.pack("<IIIBBB", len(data), len(data), 0x5A21A000, 0x20, 0, len(raw)) + raw + struct.pack("<H", crc)
+        out += bytes([len(body), sum(body) & 255]) + body + data
+    return out + b"\0"
 
 
 def cut(data, size):

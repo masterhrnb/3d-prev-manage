@@ -1,8 +1,9 @@
 // 検索と絞り込み。画面には触らない純粋な計算だけを置く。
+import { distance, NEAR, twins } from './shape.js';
 
 export const EMPTY = Object.freeze({
   text: '', scope: 'all', place: 'all', tags: [], tagMode: 'all', notTags: [], formats: [], licenses: [],
-  use: '', minRating: 0, animated: false, maxTriangles: 0,
+  use: '', minRating: 0, animated: false, maxTriangles: 0, like: '',
 });
 export const SCOPES = { all: 'すべて', name: '名前', tags: 'タグ', note: 'メモ', author: '作者' };
 export const SORTS = {
@@ -37,8 +38,21 @@ function haystack(item, scope) {
   return fold(parts.join('\n'));
 }
 
-export function filterItems(items, query, licenses = []) {
+/** その棚と、中にある棚すべての番号。 */
+export function shelfTree(shelves, id) {
+  const out = new Set([id]);
+  for (let grew = true; grew;) { grew = false; for (const s of shelves) if (out.has(s.parent) && !out.has(s.id)) { out.add(s.id); grew = true; } }
+  return out;
+}
+/** 棚を「上の棚、その中の棚」の順に並べ、深さを付ける。 */
+export function shelfList(shelves, parent = 0, depth = 0) {
+  return depth > 20 ? [] : shelves.filter(s => s.parent === parent).sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true })).flatMap(s => [{ ...s, depth }, ...shelfList(shelves, s.id, depth + 1)]);
+}
+
+export function filterItems(items, query, licenses = [], shelves = []) {
   const q = { ...EMPTY, ...query };
+  const inside = q.place.startsWith('shelf:') ? shelfTree(shelves, Number(q.place.slice(6))) : null;
+  const like = q.like && items.find(i => i.id === q.like)?.stats.shape, pairs = q.place === 'twins' ? new Set(twins(items).flat().map(i => i.id)) : null;
   const groups = parseText(q.text);
   const lic = new Map(licenses.map(x => [x.id, x]));
   const has = (item, tag) => item.tags.some(t => fold(t) === fold(tag));
@@ -46,7 +60,9 @@ export function filterItems(items, query, licenses = []) {
     if ((q.place === 'trash') !== Boolean(item.trashed_at)) return false;
     if (q.place === 'untagged' && item.tags.length) return false;
     if (q.place === 'nolicense' && item.license) return false;
-    if (q.place.startsWith('shelf:') && !item.shelves.includes(Number(q.place.slice(6)))) return false;
+    if (inside && !item.shelves.some(s => inside.has(s))) return false;
+    if (pairs && !pairs.has(item.id)) return false;
+    if (q.like && !(item.id === q.like || distance(like, item.stats.shape) <= NEAR)) return false;
     if (q.tags.length && !(q.tagMode === 'any' ? q.tags.some(t => has(item, t)) : q.tags.every(t => has(item, t)))) return false;
     if (q.notTags.some(t => has(item, t))) return false;
     if (q.formats.length && ![item.ext, ...item.alts.map(a => a.split('.').pop().toLowerCase())].some(e => q.formats.includes(e))) return false;
@@ -62,6 +78,11 @@ export function filterItems(items, query, licenses = []) {
   });
 }
 
+/** 形の近い順(見本にしたものが先頭)。 */
+export const sortLike = (items, item) => [...items].sort((a, b) => (a.id === item.id ? -1 : b.id === item.id ? 1 : distance(item.stats.shape, a.stats.shape) - distance(item.stats.shape, b.stats.shape)));
+/** 形がほぼ同じもの同士を隣に並べる。 */
+export const sortTwins = items => twins(items).sort((a, b) => b.length - a.length).flat();
+
 export function sortItems(items, how) {
   const name = (a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true });
   // 面の数が分からないものは、どちらの並びでも最後に置く。
@@ -76,7 +97,7 @@ export function sortItems(items, how) {
   return [...items].sort((a, b) => by(a, b) || name(a, b) || (a.id < b.id ? -1 : 1));
 }
 
-export const isFiltered = q => ['text', 'use'].some(k => q[k]) || ['tags', 'notTags', 'formats', 'licenses'].some(k => q[k].length)
+export const isFiltered = q => ['text', 'use', 'like'].some(k => q[k]) || ['tags', 'notTags', 'formats', 'licenses'].some(k => q[k].length)
   || q.minRating > 0 || q.animated || q.maxTriangles > 0;
 
 /** 作者名の表記。必要ないライセンスのものも、頼まれた分はすべて書く。 */

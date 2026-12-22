@@ -43,7 +43,7 @@ def load():
     for name, result, args in (
             ("archive_read_new", P, []), ("archive_read_free", I, [P]), ("archive_error_string", C, [P]),
             ("archive_read_support_format_rar", I, [P]), ("archive_read_support_format_rar5", I, [P]),
-            ("archive_read_support_format_7zip", I, [P]), ("archive_read_support_format_zip", I, [P]), ("archive_read_add_passphrase", I, [P, C]), ("archive_read_open_filename", I, [P, C, ctypes.c_size_t]),
+            ("archive_read_support_format_7zip", I, [P]), ("archive_read_support_format_zip", I, [P]), ("archive_read_support_format_lha", I, [P]), ("archive_read_support_format_tar", I, [P]), ("archive_read_support_filter_all", I, [P]), ("archive_read_add_passphrase", I, [P, C]), ("archive_read_set_options", I, [P, C]), ("archive_read_open_filename", I, [P, C, ctypes.c_size_t]),
             ("archive_read_next_header", I, [P, ctypes.POINTER(P)]), ("archive_read_data", ctypes.c_ssize_t, [P, P, ctypes.c_size_t]),
             ("archive_entry_pathname_utf8", C, [P]), ("archive_entry_pathname_w", ctypes.c_wchar_p, [P]), ("archive_entry_pathname", C, [P]),
             ("archive_entry_hardlink_utf8", C, [P]), ("archive_entry_hardlink", C, [P]), ("archive_entry_filetype", ctypes.c_uint, [P]),
@@ -56,15 +56,21 @@ def load():
     return lib
 
 
+def label_of(kind):
+    return {"zip": "ZIP", "rar": "RAR", "7z": "7z", "lzh": "LZH", "unity": "unitypackage"}.get(kind, "TAR")
+
+
 class Reader:
     def __init__(self, path, kind, password=None):
         self.kind, self.password = kind, password
         self.lib = load()
         self.a = self.lib.archive_read_new()
-        for name in {"zip": ["zip"], "rar": ["rar", "rar5"], "7z": ["7zip"]}[kind]:
-            fn = getattr(self.lib, "archive_read_support_format_" + name, None)
+        for name in {"zip": ["format_zip"], "rar": ["format_rar", "format_rar5"], "7z": ["format_7zip"], "lzh": ["format_lha"]}.get(kind, ["format_tar", "filter_all"]):
+            fn = getattr(self.lib, "archive_read_support_" + name, None)
             if fn:
                 fn(self.a)
+        if kind == "lzh":
+            self.lib.archive_read_set_options(self.a, b"hdrcharset=CP932")  # 日本で使われていた形なので、名前はシフトJIS
         if password is not None and kind == "zip":
             # ZIPはパスワードの文字コードが決まっていないので、日本語はUTF-8とシフトJISの両方で渡す。
             for enc in ("utf-8", "cp932"):
@@ -85,7 +91,7 @@ class Reader:
                 raise Problem(unlock.WRONG_OR_BROKEN, "wrong")
             if "ncrypt" in text or "assphrase" in text:
                 raise Problem(unlock.LOCKED, "locked")
-            raise Problem(BROKEN % self.kind.upper().replace("7Z", "7z"))
+            raise Problem(BROKEN % label_of(self.kind))
 
     def _text(self, entry, what):
         fn = getattr(self.lib, "archive_entry_%s_utf8" % what, None)
@@ -155,6 +161,8 @@ def look(parts, kind, scheme):
         hidden, locked = info["hidden"], info["locked"]
     if hidden:
         return {"names": None, "locked": True}
+    if kind == "unity":
+        return {"names": list(unity_names(parts[0]).values()), "locked": False}
     found = []
     r = Reader(parts[0], kind)
     try:
@@ -170,6 +178,24 @@ def look(parts, kind, scheme):
     return {"names": found, "locked": locked}
 
 
+def unity_names(path):
+    """unitypackageは番号の付いたフォルダの集まりで、本当の名前は中の pathname に書いてある。{番号: 名前}"""
+    out = {}
+    r = Reader(path, "unity")
+    try:
+        for name, what, _, _ in r:
+            bits = [x for x in name.split("/") if x not in ("", ".")]
+            if what == REG and len(bits) == 2 and bits[1] == "pathname":
+                text = b"".join(r.data())[:4000].decode("utf-8", "replace").splitlines()
+                if text:
+                    out[bits[0]] = text[0].strip()
+    finally:
+        r.close()
+    if not out:
+        raise Problem(BROKEN % "unitypackage")
+    return out
+
+
 def ready(parts, kind, scheme, password, scratch):
     """分割とパスワードを外した1つのファイルを用意する。(パス, 照合用の値, 残ったパスワード)"""
     volumes.check_complete(kind, scheme, parts)
@@ -178,8 +204,8 @@ def ready(parts, kind, scheme, password, scratch):
         path = os.path.join(scratch, "joined." + kind)
         (volumes.join_zip if scheme == "z" else volumes.join)(parts, path)
         parts = [path]
-    if kind == "zip":
-        return path, None, password
+    if kind not in ("rar", "7z"):
+        return path, None, password if kind == "zip" else None
     info, write = unlock.rar(parts, password) if kind == "rar" else unlock.seven(path, password)
     if write:
         try:
@@ -288,7 +314,7 @@ def by_tool(path, info, password, job, label):
 
 
 def extract(job):
-    label = {"zip": "ZIP", "rar": "RAR"}.get(job["kind"], "7z")
+    label = label_of(job["kind"])
     path, info, password = job["parts"][0], None, job.get("password")
     try:
         try:
@@ -311,13 +337,14 @@ def extract(job):
             return got
         if e.code == "wrong" or tools():
             raise
-        raise Problem(HELP % label)
+        raise Problem(HELP % label if job["kind"] in ("zip", "rar", "7z") else str(e))
 
 
 def _extract(job, path, info, password, label):
     from .importer import is_junk, keep, safe_rel
     crcs, tweaks = (info or {}).get("crcs"), (info or {}).get("tweaks")
     dest = job["dest"]
+    real = unity_names(path) if job["kind"] == "unity" else None
     r = Reader(path, job["kind"], password)
     skipped = files = total = 0
     try:
@@ -325,6 +352,11 @@ def _extract(job, path, info, password, label):
             if kind not in (REG, 0) and not link:
                 skipped += kind == LINK
                 continue
+            if real is not None:
+                bits = [x for x in name.split("/") if x not in ("", ".")]
+                if len(bits) != 2 or bits[1] != "asset":
+                    continue
+                name = real.get(bits[0], "")
             rel = safe_rel(name)
             if rel is None or name.endswith("/") or is_junk(rel) or not (keep(rel) or (job["nested"] and volumes.part_of(os.path.basename(rel)))):
                 skipped += not name.endswith("/")

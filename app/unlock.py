@@ -375,6 +375,8 @@ def _rar3(paths, password, need):
                     head += f.read(length - 7)
                     at += length
                 head = head[:length]
+                if key and (not 0x72 <= kind <= 0x7B or zlib.crc32(head[2:]) & 0xFFFF != crc):
+                    raise Problem(WRONG_OR_BROKEN, "wrong")  # 鍵が違うと、でたらめな見出しになる
                 if len(head) < length or (kind in (0x73, 0x74) and not flags & (2 if kind == 0x73 else 8) and zlib.crc32(head[2:]) & 0xFFFF != crc):
                     raise Problem(*((WRONG_OR_BROKEN, "wrong") if key else (BROKEN % "RAR",)))
                 data = struct.unpack("<I", head[7:11])[0] if (flags & 0x8000 or kind == 0x74) and length >= 11 else 0

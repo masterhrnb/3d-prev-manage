@@ -23,6 +23,8 @@ WATCH = """if (!window.__bad) { window.__bad = [];
   addEventListener('error', e => __bad.push(String(e.message || e.target?.src || e.target?.href || 'error')), true);
   addEventListener('unhandledrejection', e => __bad.push('promise: ' + (e.reason?.message || e.reason)));
   document.addEventListener('securitypolicyviolation', e => __bad.push('CSP ' + e.violatedDirective + ' ' + e.blockedURI)); }"""
+# 圧縮されたglTFの公開見本(three.js、版を固定)。リポジトリには入れず、試験のたびに取り寄せる。
+PACKED = "https://raw.githubusercontent.com/mrdoob/three.js/4ce9a10145779c844d6c25c65c9c02a2e5fb81ea/examples/models/gltf/"
 KEY = "element-6066-11e4-a52e-4f735466cecf"
 
 
@@ -37,7 +39,7 @@ class Browser:
         self.url = "http://127.0.0.1:%d" % port
         always = {"browserName": kind}
         if kind == "chrome":
-            always["goog:chromeOptions"] = {"args": ["--no-first-run", "--window-size=1280,860", "--lang=ja"]}
+            always["goog:chromeOptions"] = {"args": ["--no-first-run", "--window-size=1280,860", "--lang=ja", "--enable-unsafe-swiftshader"]}
         end = time.time() + 30
         while True:
             try:
@@ -64,11 +66,24 @@ class Browser:
             raise RuntimeError(e.read().decode("utf-8", "replace")[:600])
 
     def go(self, url):
+        self.collect()
         self.call("POST", "/url", {"url": url})
         self.run(WATCH)
 
+    def collect(self):
+        """画面で起きたエラーを、ページを移る前に集めておく。"""
+        self.bad = getattr(self, "bad", []) + (self.run("return window.__bad?.splice(0) ?? []"))
+        return self.bad
+
     def run(self, code, *args):
         return self.call("POST", "/execute/sync", {"script": code, "args": list(args)})
+
+    def wait(self, code, *args):
+        """終わるまで待つ処理(async)を、画面の中で動かす。"""
+        got = self.call("POST", "/execute/async", {"script": "const done = arguments[arguments.length - 1]; (async (...args) => {" + code + "})(...arguments).then(v => done({ v }), e => done({ e: String(e?.message ?? e) }))", "args": list(args)})
+        if got.get("e"):
+            raise AssertionError(got["e"])
+        return got.get("v")
 
     def until(self, code, what, limit=60, *args):
         end = time.time() + limit
@@ -80,6 +95,7 @@ class Browser:
         raise AssertionError("待っても終わりませんでした: " + what)
 
     def find(self, css):
+        self.until("document.querySelector(arguments[0])", css, 15, css)
         return self.call("POST", "/element", {"using": "css selector", "value": css})[KEY]
 
     def button(self, label, scope="document"):
@@ -89,10 +105,17 @@ class Browser:
         return got[KEY]
 
     def click(self, element):
-        self.call("POST", "/element/%s/click" % element, {})
+        if self.kind == "safari":
+            # 試験用のMacのSafariは、窓が前に出ていないとマウスの操作が届かないことがある。
+            self.run("arguments[0].click()", {KEY: element})
+        else:
+            self.call("POST", "/element/%s/click" % element, {})
 
     def type(self, element, text):
-        self.call("POST", "/element/%s/value" % element, {"text": text})
+        if self.kind == "safari":
+            self.run("arguments[0].value = arguments[1]; for (const t of ['input', 'change']) arguments[0].dispatchEvent(new Event(t, { bubbles: true }))", {KEY: element}, text)
+        else:
+            self.call("POST", "/element/%s/value" % element, {"text": text})
 
     def shot(self, name):
         os.makedirs(OUT, exist_ok=True)
@@ -122,7 +145,7 @@ def main(kind):
     server = subprocess.Popen([sys.executable, "-m", "app", "--no-open", "--port", "47920", "--library", os.path.join(tmp, "lib")], cwd=HERE, stdout=subprocess.PIPE)
     base = "http://127.0.0.1:47920/"
     b = None
-    results, bad = [], []
+    results, bad, draws = [], [], True
 
     def step(name, run):
         try:
@@ -152,21 +175,28 @@ def main(kind):
         b.shot("done")
         b.click(b.button("保存して閉じる", "document.querySelector('dialog')"))
 
-    def thumbs():
-        try:
-            b.until("document.querySelectorAll('#shelf img').length === 17", "見本画像", 90)
-        except AssertionError:
-            with urllib.request.urlopen(base + "api/state") as r:
-                items = json.loads(r.read().decode("utf-8"))["items"]
-            raise AssertionError("画像 %d件 / %s / 作業: %s / WebGL: %s" % (b.run("return document.querySelectorAll('#shelf img').length"),
-                sorted({i["stats"].get("failed", "結果なし") for i in items if not i["thumb"]}), b.run("return document.querySelector('#work').textContent"),
-                b.run("const c = document.createElement('canvas').getContext('webgl2'); return c ? c.getParameter(c.VERSION) : 'なし'")))
-        b.until("document.querySelector('#work').hidden", "作業の終わり")
-        b.shot("shelf")
-        return b.run("return [...document.querySelectorAll('#shelf .blank')].map(x => x.textContent).join()")
+    def state():
+        with urllib.request.urlopen(base + "api/state") as r:
+            return json.loads(r.read().decode("utf-8"))["items"]
 
-    def details():
-        names = b.run("return [...document.querySelectorAll('#shelf .name')].map(x => x.textContent)")
+    def thumbs(count=17):
+        if not draws:
+            # 3D表示の使えない環境でも、理由が出て、モデルに失敗の印が付かないこと。
+            b.until("/WebGL/.test(document.querySelector('#work').textContent)", "理由の表示")
+            b.shot("no-3d")
+            if any(i["stats"].get("failed") for i in state()):
+                raise AssertionError("モデルのせいになっています")
+            return "3D表示のない環境での案内"
+        try:
+            b.until("document.querySelectorAll('#shelf img').length === arguments[0]", "見本画像", 120, count)
+        except AssertionError:
+            raise AssertionError("画像 %d件 / %s / 作業: %s" % (b.run("return document.querySelectorAll('#shelf img').length"),
+                sorted({"%s: %s" % (i["name"], i["stats"].get("failed", "結果なし")) for i in state() if not i["thumb"]}), b.run("return document.querySelector('#work').textContent")))
+        b.until("document.querySelector('#work').hidden", "作業の終わり")
+        b.shot("shelf-%d" % count)
+
+    def details(only=None, shots=("glb-box", "ply-points", "gltf-box")):
+        names = [n for n in b.run("return [...document.querySelectorAll('#shelf .name')].map(x => x.textContent)") if only is None or n in only]
         wrong = []
         for n in names:
             card = b.run("return [...document.querySelectorAll('#shelf .card')].find(c => c.querySelector('.name').textContent === arguments[0]).querySelector('.open')", n)
@@ -176,7 +206,7 @@ def main(kind):
                 note = b.run("return document.querySelector('#detail .wait').textContent")
                 if note:
                     wrong.append(n + ": " + note)
-                if n in ("glb-box", "ply-points", "gltf-box"):
+                if n in shots:
                     time.sleep(0.5)
                     b.shot("detail-" + n)
             except AssertionError as e:
@@ -186,7 +216,78 @@ def main(kind):
             raise AssertionError(" / ".join(wrong))
         return "%d件" % len(names)
 
-    def password():
+    def finish(count):
+        b.click(b.button("取り込む", "document.querySelector('dialog')"))
+        b.until("new RegExp('^' + arguments[0] + '件を取り込みました').test(document.querySelector('dialog h2')?.textContent)", "取り込み", 60, count)
+        b.click(b.button("保存して閉じる", "document.querySelector('dialog')"))
+
+    def more():
+        kinds = S.more_formats()
+        for name, one in kinds.items():
+            S.write(os.path.join(tmp, "more", name), one)
+        take(os.path.join(tmp, "more"), len(kinds))
+        finish(len(kinds))
+        thumbs(17 + len(kinds))
+        bad = {i["name"]: i["stats"].get("triangles") for i in state() if i["name"][:-4] in kinds and not (i["stats"].get("splats") == 400 or i["stats"].get("triangles") in (12, 24) or i["ext"] in ("gcode", "bvh"))}
+        if bad:
+            raise AssertionError("形が違います: %s" % bad)
+        return details(["step-box", "ifc-box", "blend-box", "splat-box", "bvh-box"], ("step-box", "splat-box"))
+
+    def packed():
+        os.makedirs(os.path.join(tmp, "packed"))
+        names = ["coffeemat", "facecap", "LittlestTokyo"]
+        for n in names:
+            with urllib.request.urlopen(PACKED + n + ".glb", timeout=60) as r, open(os.path.join(tmp, "packed", n + ".glb"), "wb") as f:
+                shutil.copyfileobj(r, f)
+        take(os.path.join(tmp, "packed"), len(names))
+        finish(len(names))
+        b.until("document.querySelectorAll('#shelf .blank').length === 0 && document.querySelector('#work').hidden", "見本画像", 120)
+        failed = {i["name"]: i["stats"] for i in state() if i["name"] in names and (i["stats"].get("failed") or not i["stats"].get("triangles") or not i["stats"].get("textures"))}
+        if failed:
+            raise AssertionError(str(failed)[:300])
+        return details(names, names)
+
+    def written():
+        ids = {i["name"]: i["id"] for i in state()}
+        out = []
+        for name, kind in (("coffeemat", "glb"), ("coffeemat", "usdz"), ("step-box", "stl"), ("gltf-box", "obj"), ("gltf-box", "ply"), ("blend-box", "usdz")):
+            r = b.wait("""const { convertModel } = await import('/js/output.js'), THREE = await import('three');
+                const item = (await (await fetch('/api/state')).json()).items.find(i => i.id === args[0]), renderer = new THREE.WebGLRenderer();
+                try { const r = await convertModel(item, { kind: args[1], ratio: 0.5 }, renderer); return [r.triangles, r.data.byteLength ?? r.data.length]; } finally { renderer.dispose(); }""", ids[name], kind)
+            if not r[0] or r[1] < 200:
+                raise AssertionError("%s %s %s" % (name, kind, r))
+            out.append("%s→%s %d面 %dバイト" % (name, kind, *r))
+        return " / ".join(out)
+
+    def compare():
+        for n in ("gltf-box", "step-box"):
+            b.click(b.run("return [...document.querySelectorAll('#shelf .card')].find(c => c.querySelector('.name').textContent === arguments[0]).querySelector('.pick')", n)[KEY])
+        b.click(b.button("並べて比べる"))
+        b.until("document.querySelectorAll('dialog.compare .facts dt').length >= 8", "2つの表示")
+        time.sleep(0.5)
+        b.shot("compare")
+        b.click(b.button("閉じる", "document.querySelector('dialog.compare')"))
+        b.click(b.button("別の形式で書き出す"))
+        b.shot("output")
+        b.click(b.button("やめる", "document.querySelector('dialog')"))
+
+    def shelves():
+        """棚の入れ子、似た形、持ち出し。"""
+        b.wait("const { post } = await import('/js/api.js'); const s = await (await fetch('/api/state')).json(); const a = await post('shelves/add', { name: 'ゲーム用' }), c = await post('shelves/add', { name: '背景', parent: a.id }); await post('items/update', { ids: s.items.slice(0, 5).map(i => i.id), add_shelves: [c.id] });")
+        b.go(base)
+        b.until("document.querySelector('#rail .fold[aria-expanded]')", "入れ子の棚")
+        b.click(b.button("ゲーム用", "document.querySelector('#rail')"))
+        b.until("document.querySelectorAll('#shelf .card').length === 5", "中の棚の分")
+        b.shot("nested")
+        b.click(b.button("すべて", "document.querySelector('#rail')"))
+        if draws:
+            b.click(b.button("形がほぼ同じ", "document.querySelector('#rail')"))
+            b.until("document.querySelectorAll('#shelf .card').length >= 20", "同じ形")
+            b.click(b.button("すべて", "document.querySelector('#rail')"))
+        r = b.wait("const { post } = await import('/js/api.js'); const s = await (await fetch('/api/state')).json(); const r = await post('items/pack', { ids: s.items.map(i => i.id) }); const f = await fetch('/pack/' + r.file); return [r.count, (await f.blob()).size]")
+        return "持ち出し %d件 %dバイト" % tuple(r)
+
+    def locked():
         take(os.path.join(tmp, "locked"), 1)
         b.type(b.find("dialog .unlock input"), "ちがう")
         b.shot("password")
@@ -203,6 +304,10 @@ def main(kind):
         time.sleep(0.5)
         b.click(b.button("絞り込み"))
         b.shot("small")
+        b.click(b.button("絞り込み"))
+        b.click(b.button("棚とタグ"))
+        b.shot("small-rail")
+        b.click(b.button("すべて", "document.querySelector('#rail')"))
         wide = b.run("return document.documentElement.scrollWidth - innerWidth")
         if wide > 1:
             raise AssertionError("横にはみ出しています: %d" % wide)
@@ -211,9 +316,16 @@ def main(kind):
         server.stdout.readline(), server.stdout.readline()
         b = Browser(kind)
         b.go(base)
-        for name, run in (("import", import_all), ("thumbs", thumbs), ("details", details), ("password", password), ("small", small)):
+        draws = b.run("return Boolean(document.createElement('canvas').getContext('webgl2'))")
+        print("3D表示:", draws, flush=True)
+        step("import", import_all)
+        step("thumbs", thumbs)
+        if draws:
+            for name, run in (("details", details), ("more", more), ("packed", packed), ("written", written), ("compare", compare)):
+                step(name, run)
+        for name, run in (("locked", locked), ("shelves", shelves), ("small", small)):
             step(name, run)
-        bad = b.run("return window.__bad ?? ['__badがない']")
+        bad = b.collect()
     finally:
         if b:
             b.close()

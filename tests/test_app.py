@@ -7,6 +7,7 @@ import plistlib
 import re
 import shutil
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
-from app import importer, licenses, macos, polyhaven, unlock, unpack, volumes
+from app import convert, importer, licenses, macos, pictures, polyhaven, unpack, volumes
 from app.formats import PREVIEW, STORE_ONLY
 from app.importer import ImportProblem
 from app.library import Library
@@ -44,8 +45,12 @@ class Base(unittest.TestCase):
         self.src = os.path.join(self.tmp, "src")
         os.makedirs(self.src)
 
-    def lib(self):
-        lib = Library(os.path.join(self.tmp, "lib"))
+    def lib(self, name="lib"):
+        path = os.path.join(self.tmp, name)
+        self.opened = getattr(self, "opened", {})
+        if path in self.opened:
+            self.opened[path].close()  # 同じライブラリは、同時に2つ開けない
+        lib = self.opened[path] = Library(path)
         self.addCleanup(lib.close)
         return lib
 
@@ -386,6 +391,18 @@ class TestRarAnd7z(Base):
             ("part", ["a.part1.rar", "a.part2.rar"], []), ("single", ["a.rar"], []), ("old", ["b.rar", "b.r00", "b.r01"], []), ("old", ["B2.R00"], ["B2.rar"]),
             ("bytes", ["c.7z.001", "c.7z.003"], ["c.7z.002"]), ("z", ["d.z01", "d.zip"], []), ("single", ["part2.rar"], [])])
 
+    def test_other_kinds(self):
+        """TAR・LZH・unitypackage。"""
+        files = {"Assets/箱/箱.stl": S.stl(), "Assets/箱/memo.exe": b"MZ", "Assets/../../out.stl": S.stl()}
+        for name, data in {"a.tar.gz": S.tarred(files), "b.txz": S.tarred(files, "xz"), "c.tar": S.tarred(files, ""), "d.lzh": S.lzh(files), "e.unitypackage": S.unitypackage(files)}.items():
+            with self.subTest(name):
+                unit = self.boxes(name, {name: data})
+                self.assertEqual((unit["title"], unit["formats"], unit["models"]), (name.split(".")[0], ["stl"], 2))
+        lib, r = self.one("v.unitypackage", S.unitypackage(files))
+        self.assertEqual(lib.state()["items"][0]["main"], "Assets/箱/箱.stl")
+        self.refused("broken.unitypackage", b"\x1f\x8b" + b"0" * 50, "読めません")
+        self.refused("broken.lzh", S.lzh({"a.stl": S.stl()})[:200], "")
+
     def test_other_tools(self):
         """標準の機能で開けないときだけ、入っている展開ソフトを使う。中身は同じ検査を通す。"""
         data = S.rar3([("sub/box.stl", S.stl()), ("setup.exe", b"MZ")])
@@ -518,6 +535,130 @@ class TestLibrary(Base):
         for rel in ("../../library.sqlite3", "/etc/passwd", "x/nothing.png", ""):
             self.assertIsNone(lib.file_path(p, rel))
         self.assertIsNone(lib.file_path("..", "library.sqlite3"))
+
+    def test_nested_shelves(self):
+        lib = self.lib()
+        self.take(lib, os.path.join(self.put({"a.stl": S.stl()}), "a.stl"))
+        iid = lib.state()["items"][0]["id"]
+        room = lib.add_shelf("部屋")
+        chair = lib.add_shelf("いす", room)
+        other = lib.add_shelf("いす")  # 場所が違えば同じ名前でもよい
+        with self.assertRaises(ImportProblem):
+            lib.add_shelf("いす", room)
+        for bad in (chair, room):
+            with self.assertRaises(ImportProblem):
+                lib.change_shelf(room, parent=bad)
+        lib.change_shelf(chair, auto_tags=["家具", " 木 製 ", ""])
+        lib.update([iid], {"add_shelves": [chair, 999]})
+        self.assertEqual((lib.state()["items"][0]["tags"], lib.state()["items"][0]["shelves"]), (["家具", "木 製"], [chair]))
+        self.assertIn("部屋 > いす", lib.export_csv().decode("utf-8-sig"))
+        lib.delete_shelf(room)  # 中の棚は1つ上へ。名前がぶつかれば番号を付ける
+        self.assertEqual({(x["name"], x["parent"]) for x in lib.state()["shelves"]}, {("いす", 0), ("いす (2)", 0)})
+        self.assertEqual(lib.state()["items"][0]["shelves"], [chair])
+        lib.change_shelf(other, name="台")
+
+    def test_upgrade_from_first_version(self):
+        lib = self.lib()
+        self.take(lib, os.path.join(self.put({"a.stl": S.stl()}), "a.stl"))
+        iid, sid = lib.state()["items"][0]["id"], lib.add_shelf("ゲーム用")
+        lib.update([iid], {"add_shelves": [sid], "add_tags": ["箱"]})
+        lib.db.executescript("PRAGMA foreign_keys=OFF; CREATE TABLE s(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE); INSERT INTO s SELECT id, name FROM shelves;"
+                             "DROP TABLE shelves; ALTER TABLE s RENAME TO shelves; PRAGMA user_version=1;")
+        lib = self.lib()
+        st = lib.state()
+        self.assertEqual((st["shelves"], st["items"][0]["shelves"], st["items"][0]["tags"]), ([{"id": sid, "name": "ゲーム用", "parent": 0, "auto_tags": []}], [sid], ["箱"]))
+        self.assertEqual(lib.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        lib.delete_shelf(sid)
+        self.assertEqual(lib.state()["items"][0]["shelves"], [])
+
+    def test_one_app_at_a_time(self):
+        lib = self.lib()
+        with self.assertRaisesRegex(RuntimeError, "もう開いている"):
+            Library(lib.root)
+        lib.close()
+        self.assertFalse(os.path.exists(lib.flag))
+        for age, ok in ((10, False), (1000, True)):  # 別のMacが使っている / 使い終わりの札が残っただけ
+            with open(lib.flag, "w") as f:
+                json.dump({"mac": "ほかのMac", "id": "x", "time": time.time() - age}, f)
+            if ok:
+                Library(lib.root).close()
+            else:
+                with self.assertRaisesRegex(RuntimeError, "ほかのMac"):
+                    Library(lib.root)
+
+    def test_carry_to_another_library(self):
+        a = self.lib()
+        g, b = S.gltf()
+        self.take(a, self.put({"箱/scene.gltf": g, "箱/scene.bin": b, "箱/textures/check.png": S.png(), "箱/x.stl": S.stl()}, "x/箱/..") + "/箱", "single")
+        items = a.state()["items"]
+        sid = a.add_shelf("中", a.add_shelf("外"))
+        a.update([i["id"] for i in items], {"add_tags": ["木", "=式"], "add_shelves": [sid], "set": {"rating": 4, "note": "メモ", "license": "cc0", "view": {"up": "z"}}})
+        a.set_thumb(items[0]["id"], S.png())
+        out = os.path.join(self.src, "持ち出し.zip")
+        self.assertEqual(a.pack([i["id"] for i in items], out), 2)
+        units = importer.plan(out)
+        self.assertEqual((units[0]["kind"], units[0]["models"]), ("bundle", 2))
+        c = self.lib("other")
+        c.add_bundle(out)
+        want, got = a.state(), c.state()
+        look = lambda st: sorted((i["name"], i["main"], i["tags"], i["rating"], i["note"], i["license"], i["view"], bool(i["thumb"]), i["digest"], i["missing"]) for i in st["items"])
+        self.assertEqual(look(got), look(want))
+        self.assertEqual([names for names in c.shelf_paths().values()], [["外"], ["外", "中"]])
+        c.update([got["items"][0]["id"]], {"set": {"note": "こちらのメモ"}})
+        c.add_bundle(out)  # 2回目は増えず、書いたものも変わらない
+        self.assertEqual(len(c.state()["items"]), 2)
+        self.assertIn("こちらのメモ", [i["note"] for i in c.state()["items"]])
+        # 他人が作った持ち出しファイルでも、外へは書かない。変な値は使わない。
+        evil = {"app": "katachi-dana", "packages": {"0" * 16: {"title": "x", "items": [{"main": "a.stl", "ext": "stl", "name": "", "rating": 99, "license": "nope", "source_url": "javascript:1", "shelves": [["", "x"]]}]}, "../../etc": {"items": []}}}
+        bad = os.path.join(self.src, "evil.zip")
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr("katachi-dana.json", json.dumps(evil))
+            z.writestr("packages/%s/a.stl" % ("0" * 16), S.stl() + b"\0")
+            z.writestr("../../out.stl", S.stl())
+        c.add_bundle(bad)
+        i = next(x for x in c.state()["items"] if x["main"] == "a.stl")
+        self.assertEqual((i["rating"], i["license"], i["source_url"], i["name"]), (5, "", "", "a"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "out.stl")))
+        self.assertEqual(os.listdir(c.work), [])
+
+    def test_pictures_inside(self):
+        """中身を表示できない形式でも、入っている見本画像は出す。"""
+        photo = S.png(64, 64)
+        lib = self.lib()
+        root = self.put({"家.skp": b"\xff\xfeSketchUp" + S.png(8, 8) + b"xx" + photo + b"tail", "机.f3d": S.zipped({"a/Previews/x.png": photo, "b.bin": b"1"}), "無.c4d": b"nothing here"})
+        self.take(lib, root)
+        got = {i["name"]: bool(i["thumb"]) for i in lib.state()["items"]}
+        self.assertEqual(got, {"家": True, "机": True, "無": False})
+        with open(os.path.join(lib.thumbs, next(i["id"] for i in lib.state()["items"] if i["name"] == "家")), "rb") as f:
+            self.assertEqual(f.read(), photo)
+        rows = b"".join(bytes((x, y, 200)) for y in range(64) for x in range(64))
+        head = struct.pack("<IiiHHIIiiII", 40, 64, 64, 1, 24, 0, len(rows), 0, 0, 0, 0)
+        self.assertEqual(pictures.size_of(pictures.dib(head + rows)), (64, 64))
+        self.assertIsNone(pictures.dib(head + rows[:100]))
+
+    def test_convert_with_installed_app(self):
+        lib = self.lib()
+        self.take(lib, self.put({"設計.scad": b"cube(1);"}))
+        iid = lib.state()["items"][0]["id"]
+        with mock.patch.object(convert, "tool", return_value=None):
+            self.assertFalse(convert.available()["scad"])
+            with self.assertRaisesRegex(ImportProblem, "入っていません"):
+                lib.convert(iid)
+        fake = os.path.join(self.tmp, "fake")
+        for script, ok in (("#!/bin/sh\necho 0 > \"$2\"\n", True), ("#!/bin/sh\necho こわれた >&2\nexit 1\n", False)):
+            with open(fake, "w") as f:
+                f.write(script)
+            os.chmod(fake, 0o755)
+            with mock.patch.object(convert, "tool", return_value=fake):
+                if ok:
+                    self.assertEqual(lib.convert(iid), "stl")
+                else:
+                    with self.assertRaisesRegex(ImportProblem, "こわれた"):
+                        lib.convert(iid)
+        self.assertEqual(lib.state()["items"][0]["converted"], "stl")
+        lib.trash([iid], True)
+        lib.purge([iid])
+        self.assertEqual(os.listdir(lib.converted), [])
 
     def test_csv(self):
         lib, i = self.one()

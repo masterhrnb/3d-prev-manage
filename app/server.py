@@ -3,15 +3,18 @@ import argparse
 import json
 import mimetypes
 import os
+import re
 import shutil
+import socketserver
 import sys
 import threading
+import time
 import traceback
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, importer, macos, polyhaven
+from . import __version__, convert, importer, macos, polyhaven
 from .importer import ImportProblem
 from .library import Library
 
@@ -21,8 +24,11 @@ MAX_JSON = 4 * 1024 * 1024
 MAX_THUMB = 8 * 1024 * 1024
 TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".css": "text/css",
          ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp"}
-PAGE_CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' %s; worker-src blob:; style-src 'self' 'unsafe-inline';"
+PAGE_CSP = ("default-src 'none'; script-src 'self' 'wasm-unsafe-eval' %s; worker-src 'self' blob:; style-src 'self' 'unsafe-inline';"
             " img-src 'self' blob: data: https://cdn.polyhaven.com; connect-src 'self' blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+WORKER_CSP = "default-src 'none'; script-src 'self' 'unsafe-eval'; connect-src 'self'"
 
 
 def import_map_hash():
@@ -128,27 +134,34 @@ class App:
             raise ImportProblem("もう一度、場所を選び直してください。")
         units, passwords = plan["units"], body.get("passwords") or {}
         pick = [i for i in body.get("pick", []) if isinstance(i, int) and 0 <= i < len(units)]
-        out = self._commit([units[i] for i in pick], [str(passwords[str(i)]) if passwords.get(str(i)) else None for i in pick])
-        for i, r in zip(pick, out["results"]):
-            r["index"] = i
+        out = self._commit([units[i] for i in pick], [str(passwords[str(i)]) if passwords.get(str(i)) else None for i in pick], pick)
         # パスワードを入れ直せるように、開けなかったものがあるあいだは一覧を残す。
         if not any(r.get("code") in ("locked", "wrong") for r in out["results"]):
             self.forget({})
         return out
 
-    def _commit(self, units, passwords=None):
+    def _commit(self, units, passwords=None, indexes=None):
         if not units:
             raise ImportProblem("取り込める3Dモデルが見つかりませんでした。")
         out = []
-        for u, password in zip(units, passwords or [None] * len(units)):
-            bad = {"title": u["title"], "added": [], "same": [], "skipped": 0}
+        for i, u, password in zip(indexes or range(len(units)), units, passwords or [None] * len(units)):
+            bad = {"index": i, "title": u["title"], "added": [], "same": [], "skipped": 0}
             try:
-                out.append(self.lib.add_unit(u, password=password))
+                if u["kind"] == "bundle":
+                    out += [dict(r, index=i) for r in self.lib.add_bundle(u["root"])]
+                    continue
+                out.append(dict(self.lib.add_unit(u, password=password), index=i))
             except ImportProblem as e:
                 out.append(dict(bad, error=str(e), code=e.code))
             except OSError as e:
                 out.append(dict(bad, error=explain(e), code=""))
         return {"results": out}
+
+    def pack(self, ids):
+        """持ち出し用のファイルを作る。画面が受け取るまでのあいだ、作業場所に置く。"""
+        name = "pack-%s.zip" % os.urandom(12).hex()
+        count = self.lib.pack(ids, os.path.join(self.lib.work, name))
+        return {"file": name, "count": count}
 
     # ---------- Poly Haven ----------
 
@@ -200,14 +213,18 @@ class App:
             if not full:
                 raise ImportProblem("ライブラリの中にファイルが見つかりません。")
             return {"shown": macos.reveal(full), "path": full}
+        elif path == "items/convert":
+            return {"kind": lib.convert(str(body.get("id")))}
+        elif path == "items/pack":
+            return self.pack(ids)
         elif path == "tags/rename":
             lib.rename_tag(str(body.get("from", "")), str(body.get("to", "")))
         elif path == "tags/delete":
             lib.delete_tag(str(body.get("name", "")))
         elif path == "shelves/add":
-            return {"id": lib.add_shelf(body.get("name", ""))}
-        elif path == "shelves/rename":
-            lib.rename_shelf(int(body["id"]), body.get("name", ""))
+            return {"id": lib.add_shelf(body.get("name", ""), int(body.get("parent") or 0))}
+        elif path == "shelves/change":
+            lib.change_shelf(int(body["id"]), body.get("name"), int(body["parent"]) if body.get("parent") is not None else None, body.get("auto_tags"))
         elif path == "shelves/delete":
             lib.delete_shelf(int(body["id"]))
         elif path == "searches/save":
@@ -315,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"app": "katachi-dana", "version": __version__, "library": lib.root})
         if path == "/api/state":
             st = lib.state()
-            st.update(library=lib.root, version=__version__, mac=macos.IS_MAC)
+            st.update(library=lib.root, version=__version__, mac=macos.IS_MAC, can_convert=convert.available())
             return self.reply(200, st)
         if path == "/api/export.csv":
             return self.reply(200, lib.export_csv(), "text/csv", {"Content-Disposition": 'attachment; filename="katachi-dana.csv"'})
@@ -328,6 +345,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/polyhaven/options":
             self.app.ph_ready()
             return self.reply(200, polyhaven.options(q.get("id", "")))
+        if re.match(r"^/pack/pack-[0-9a-f]{24}\.zip$", path):
+            full = os.path.join(lib.work, path[6:])
+            if not os.path.isfile(full):
+                return self.reply(404)
+            day = time.strftime("%Y%m%d")
+            self.send_file(full, {"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="katachi-dana-%s.zip"' % day})
+            os.remove(full)
+            return
+        if re.match(r"^/converted/[0-9a-f]{16}\.(glb|stl)$", path):
+            full = os.path.join(lib.converted, path[11:])
+            return self.send_file(full, {"Content-Security-Policy": "sandbox; default-src 'none'", "Cache-Control": "no-store"}, "application/octet-stream") if os.path.isfile(full) else self.reply(404)
         if path.startswith("/thumb/"):
             name = path[7:]
             full = os.path.join(lib.thumbs, name)
@@ -349,7 +377,9 @@ class Handler(BaseHTTPRequestHandler):
         rel = rel or importer.safe_rel(path.lstrip("/"))
         full = os.path.realpath(os.path.join(WEB, *(rel or "x").split("/")))
         if full.startswith(os.path.realpath(WEB) + os.sep) and os.path.isfile(full):
-            return self.send_file(full, {"Cache-Control": "no-cache", "Content-Security-Policy": self.app.csp})
+            # CADの読み込み部品は、動くときに自分の一部を組み立てる。画面には許さず、切り離した作業場でだけ許す。
+            csp = WORKER_CSP if os.path.basename(full) == "convert-worker.js" else self.app.csp
+            return self.send_file(full, {"Cache-Control": "no-cache", "Content-Security-Policy": csp})
         self.reply(404, {"error": "ありません。"})
 
     def length(self, limit):
@@ -397,6 +427,16 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def server_bind(self):
+        # 標準の動きは自分の名前をネットワークに問い合わせるので、Macでは起動が30秒以上遅れることがある。ここでは要らない。
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        # ブラウザーが先に接続を切るのは普通のことなので、騒がない。
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 def make_server(library_path, port=0):
     handler = type("BoundHandler", (Handler,), {"app": App(library_path)})
@@ -439,7 +479,11 @@ def main(argv=None):
     if server is None:
         print("使える受付口が見つかりません。--port で別の番号を指定してください。", file=sys.stderr)
         return 1
-    Handler.app = App(root)
+    try:
+        Handler.app = App(root)
+    except RuntimeError as e:
+        print(e, file=sys.stderr)
+        return 1
     url = "http://127.0.0.1:%d/" % server.server_address[1]
     print("カタチ棚 %s\n画面: %s\nライブラリ: %s\n終わるときは、画面の「終了」か、ここで Control + C を押してください。" % (__version__, url, root), flush=True)
     if not a.no_open:

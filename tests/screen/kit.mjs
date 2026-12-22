@@ -3,7 +3,10 @@
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 import createGL from 'gl';
 import { JSDOM } from 'jsdom';
 import { PNG } from 'pngjs';
@@ -24,8 +27,8 @@ export async function startServer() {
 }
 
 /** Pythonの見本作りで、全形式のファイルを書き出す。 */
-export function writeSamples(dir) {
-  execFileSync(python, ['-c', 'import sys; from tests import samples as S\nfor k, f in S.every_format().items(): S.write(sys.argv[1] + "/" + k, f)', dir], { cwd: root });
+export function writeSamples(dir, kind = 'every_format') {
+  execFileSync(python, ['-c', 'import sys; from tests import samples as S\nfor k, f in getattr(S, sys.argv[2])().items(): S.write(sys.argv[1] + "/" + k, f)', dir, kind], { cwd: root });
 }
 
 export function installDom(base) {
@@ -38,7 +41,7 @@ export function installDom(base) {
     window: w, self: globalThis, devicePixelRatio: 1, KATACHI_TEST: true,
     addEventListener: w.addEventListener.bind(w), dispatchEvent: w.dispatchEvent.bind(w),
     requestAnimationFrame: f => setTimeout(() => f(performance.now()), 16), cancelAnimationFrame: clearTimeout,
-    ResizeObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} }, Worker: fakeWorker(),
     CSS: { escape: s => String(s).replace(/[^\w-]/g, '\\$&') },
     fetch: (url, options) => {
       const target = url instanceof Request ? url.url : String(url);
@@ -54,6 +57,30 @@ export function installDom(base) {
   w.HTMLDialogElement.prototype.close ??= function () { this.removeAttribute('open'); this.dispatchEvent(new w.Event('close')); };
   w.HTMLElement.prototype.scrollTo ??= () => {};
   return dom;
+}
+
+/** 切り離した作業場(Worker)の代わり。同じ部品を、同じ場所で順に動かす。 */
+function fakeWorker() {
+  globalThis.require ??= createRequire(import.meta.url);
+  globalThis.__dirname ??= root; globalThis.__filename ??= root;
+  const options = { importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER };
+  globalThis.importScripts = () => {};
+  return class {
+    constructor(url) {
+      const self = this.self = { location: { href: pathToFileURL(path.join(root, 'web/js', path.basename(url.pathname ?? String(url)))).href }, postMessage: data => this.onmessage?.({ data }) };
+      const importScripts = u => new vm.Script(fs.readFileSync(u.startsWith('http') ? path.join(root, 'web', new URL(u).pathname) : new URL(u), 'utf8'), options).runInThisContext();
+      const near = class { open(_, u) { this.u = u; } send() { this.status = 404; } };
+      new vm.Script(`(function (self, importScripts, XMLHttpRequest) {${fs.readFileSync(new URL(url), 'utf8')}\n})`, options).runInThisContext()(self, importScripts, near);
+    }
+    async postMessage(data) {
+      // IFCの部品はNode.jsだと分かると止まるので、そのあいだだけ隠す。
+      if (data.kind === 'ifc') this.self.location.href = location.origin + '/js/convert-worker.js';
+      const keep = Object.getOwnPropertyDescriptor(globalThis, 'process');
+      if (data.kind === 'ifc') Object.defineProperty(globalThis, 'process', { value: undefined, configurable: true });
+      try { await this.self.onmessage({ data }); } finally { Object.defineProperty(globalThis, 'process', keep); }
+    }
+    terminate() {}
+  };
 }
 
 /** 画像の読み込みを pngjs で代わりに行う。 */

@@ -255,6 +255,25 @@ def plan(path, mode="auto"):
     return units
 
 
+def is_bundle(path):
+    """カタチ棚から持ち出したファイルか。"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return z.infolist()[0].filename == "katachi-dana.json"
+    except (zipfile.BadZipFile, OSError, ValueError, IndexError):
+        return False
+
+
+def count_bundle(path):
+    try:
+        with zipfile.ZipFile(path) as z:
+            groups = json.loads(z.read("katachi-dana.json").decode("utf-8"))["packages"]
+        items = [i for g in groups.values() for i in g["items"]]
+        return {"models": len(items), "formats": sorted({str(i["ext"]) for i in items})}
+    except (KeyError, ValueError, AttributeError, TypeError, zipfile.BadZipFile):
+        return {"problem": "持ち出したファイルの中身を読めません。壊れているかもしれません。"}
+
+
 def _archive_unit(folder, s):
     """圧縮ファイル(分割なら組の全体)の中の名前だけを調べる。まだ展開はしない。"""
     parts = [os.path.join(folder, n) for n in s["parts"]]
@@ -262,6 +281,8 @@ def _archive_unit(folder, s):
     unit = {"kind": "archive", "root": parts[0], "parts": parts, "pack": s["kind"], "scheme": s["scheme"], "files": [], "title": volumes.title_of(s),
             "origin": parts[0], "models": 0, "nested": False, "formats": [], "bytes": size, "locked": False, "unknown": False}
     try:
+        if s["kind"] == "zip" and s["scheme"] == "single" and is_bundle(parts[0]):
+            return dict(unit, kind="bundle", **count_bundle(parts[0]))
         if s["missing"]:
             raise volumes.missing(s["missing"])
         if s["kind"] == "zip" and s["scheme"] == "single":
@@ -325,8 +346,7 @@ HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _unpack(job, limit=1800):
     """圧縮ファイルを、別のプロセスで開く。壊れたファイルで止まっても、アプリは巻き込まれない。"""
     env = dict(os.environ, PYTHONUTF8="1")
-    if macos.IS_MAC:
-        env["LC_ALL"] = "en_US.UTF-8"
+    env["LC_ALL"] = "en_US.UTF-8" if macos.IS_MAC else "C.UTF-8"
     name = os.path.basename(job["parts"][0])
     try:
         # パスワードは引数にせず、標準入力で渡す(引数はほかのソフトから見える)。
@@ -412,7 +432,7 @@ def _zip_name(info):
     return info.filename
 
 
-def extract_zip(path, dest, nested, budget):
+def extract_zip(path, dest, nested, budget, everything=False):
     skipped = 0
     try:
         z = zipfile.ZipFile(path)
@@ -427,7 +447,7 @@ def extract_zip(path, dest, nested, budget):
             if rel is None or is_junk(rel) or (mode and stat.S_ISLNK(mode)):
                 skipped += 1
                 continue
-            if not keep(rel) and not (nested and volumes.part_of(rel.rsplit("/", 1)[-1])):
+            if not everything and not keep(rel) and not (nested and volumes.part_of(rel.rsplit("/", 1)[-1])):
                 skipped += 1
                 continue
             target = os.path.join(dest, *rel.split("/"))
